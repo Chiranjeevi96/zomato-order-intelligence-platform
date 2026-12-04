@@ -418,7 +418,8 @@ def save_cleaned_data(data: pd.DataFrame, file_path: Path) -> None:
     """Save the cleaned dataset without writing the DataFrame index."""
 
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    data.to_csv(file_path, index=False)
+    # LF line endings on every OS, so the file's SHA-256 is identical on Windows, macOS and Linux.
+    data.to_csv(file_path, index=False, lineterminator="\n") 
     print(f"\nCleaned dataset saved: {file_path}")
     print(f"Exported rows: {len(data)}")
 
@@ -523,8 +524,8 @@ def flag_outliers(
 def save_train_test(train: pd.DataFrame, test: pd.DataFrame) -> None:
     """Save the flagged but not imputed train and test files."""
 
-    train.to_csv(TRAIN_PATH, index=False)
-    test.to_csv(TEST_PATH, index=False)
+    train.to_csv(TRAIN_PATH, index=False, lineterminator="\n")
+    test.to_csv(TEST_PATH, index=False, lineterminator="\n")
     print("\nTrain and test datasets saved.")
     print(f"Training file: {TRAIN_PATH}")
     print(f"Testing file: {TEST_PATH}")
@@ -592,8 +593,8 @@ def save_imputed_train_test(
 ) -> None:
     """Save imputed datasets separately from the non-imputed split files."""
 
-    train.to_csv(TRAIN_IMPUTED_PATH, index=False)
-    test.to_csv(TEST_IMPUTED_PATH, index=False)
+    train.to_csv(TRAIN_IMPUTED_PATH, index=False, lineterminator="\n")
+    test.to_csv(TEST_IMPUTED_PATH, index=False, lineterminator="\n")
     print("\nImputed datasets saved successfully.")
     print(f"Training: {TRAIN_IMPUTED_PATH}")
     print(f"Testing: {TEST_IMPUTED_PATH}")
