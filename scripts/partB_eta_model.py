@@ -1,0 +1,136 @@
+"""Part B, Stage 1 - delivery-time (ETA) regression model.
+
+Run from the project root:
+    python scripts/partB_eta_model.py
+
+Builds the ETA model task by task (brief Part B, tasks 1 to 8).
+Protocol: the test set is never used to choose anything; it only reports
+final figures after every choice has been made.
+"""
+
+from pathlib import Path
+import sys
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import root_mean_squared_error
+
+# ------------------------------------------------------------
+# Project configuration
+# ------------------------------------------------------------
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.features import (CATEGORICAL_FEATURES, LEAKAGE_REGISTER, NUMERIC_FEATURES,  # noqa: E402
+                          build_features, make_preprocessor)
+
+DATA_DIR = PROJECT_ROOT / "data"
+TRAIN_PATH = DATA_DIR / "train.csv"
+TEST_PATH = DATA_DIR / "test.csv"
+
+SEED = 42
+TARGET = "delivery_time_min"
+IMPROVEMENT_TARGET = 0.30  # final model must cut test RMSE by at least 30 percent
+
+
+# ------------------------------------------------------------
+# Helpers
+# ------------------------------------------------------------
+
+def load_split() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Load the Part A train and test files (missing values still present)."""
+    train = pd.read_csv(TRAIN_PATH, parse_dates=["order_ts"])
+    test = pd.read_csv(TEST_PATH, parse_dates=["order_ts"])
+    return train, test
+
+
+# ------------------------------------------------------------
+# Task 1 - problem framing and baseline
+# ------------------------------------------------------------
+
+def task1_framing_and_baseline(train: pd.DataFrame, test: pd.DataFrame) -> dict:
+    """Mean-prediction baseline and the 30 percent success target."""
+    # The baseline value is learned from the training set only.
+    baseline_value = train[TARGET].mean()
+
+    # Test RMSE of the baseline: a reporting figure, never used for any choice.
+    baseline_predictions = np.full(len(test), baseline_value)
+    baseline_rmse = root_mean_squared_error(test[TARGET], baseline_predictions)
+    target_rmse = baseline_rmse * (1 - IMPROVEMENT_TARGET)
+
+    print("\n=== Task 1: problem framing and baseline ===")
+    print(f"Target column      : {TARGET} (minutes)")
+    print("Problem type       : supervised regression")
+    print("Success metric     : RMSE in minutes (lower is better)")
+    print(f"Training rows      : {len(train)} | test rows: {len(test)}")
+    print(f"Baseline prediction: training mean = {baseline_value:.4f} minutes for every order")
+    print(f"Baseline test RMSE : {baseline_rmse:.4f} minutes")
+    print(f"Success criterion  : final test RMSE <= {target_rmse:.4f} minutes "
+          f"(at least {IMPROVEMENT_TARGET:.0%} below the baseline)")
+
+    return {
+        "baseline_value": baseline_value,
+        "baseline_rmse": baseline_rmse,
+        "target_rmse": target_rmse,
+    }
+
+# ------------------------------------------------------------
+# Task 2 - features, preprocessing pipeline and leakage register
+# ------------------------------------------------------------
+
+def task2_features_and_leakage(train: pd.DataFrame) -> dict:
+    """Training-set frequency counts, rank check and the leakage register."""
+    # Counts per restaurant from the whole training set. No target is involved,
+    # so computing them once on the training set is acceptable (brief, task 2).
+    freq_counts = train["restaurant_id"].value_counts().to_dict()
+
+    # Linear-family preprocessing fitted on the training set only.
+    preprocessor = make_preprocessor(freq_counts, linear=True)
+    X = preprocessor.fit_transform(train)
+    feature_names = preprocessor.named_steps["columns"].get_feature_names_out()
+
+    # Rank check: intercept column + design matrix must have full column rank.
+    with_intercept = np.column_stack([np.ones(len(X)), X])
+    rank = int(np.linalg.matrix_rank(with_intercept))
+    n_columns = X.shape[1] + 1
+
+    print("\n=== Task 2: features, pipeline and leakage register ===")
+    print(f"Restaurants with a training count: {len(freq_counts)}")
+    print(f"Numeric features ({len(NUMERIC_FEATURES)}): {NUMERIC_FEATURES}")
+    print(f"Categorical features ({len(CATEGORICAL_FEATURES)}): {CATEGORICAL_FEATURES}")
+    print(f"Design matrix after one-hot (drop='first'): {X.shape[0]} rows x {X.shape[1]} columns")
+    print(f"Rank with intercept: {rank} | columns + 1: {n_columns} -> "
+          + ("full column rank" if rank == n_columns else "RANK-DEFICIENT"))
+    assert rank == n_columns, "Linear design matrix is rank-deficient."
+
+    sample = build_features(train.head(3), freq_counts)
+    sample_columns = ["hour", "is_peak", "hour_sin", "hour_cos", "restaurant_freq", "distance_km",
+                      "weather", "distance_x_rain", "distance_band", "avg_prep_min"]
+    print("\nSample of built features (first 3 training orders):")
+    print(sample[sample_columns].round(3).to_string(index=False))
+
+    print("\nLeakage register (orders.csv columns not used as features):")
+    for column, reason in LEAKAGE_REGISTER.items():
+        print(f"  {column:18s} {reason}")
+
+    return {
+        "freq_counts": freq_counts,
+        "feature_names": list(feature_names),
+        "rank": rank,
+        "n_columns": n_columns,
+    }
+
+# ------------------------------------------------------------
+# Main
+# ------------------------------------------------------------
+
+def main() -> None:
+    train, test = load_split()
+    task1_framing_and_baseline(train, test)
+    task2_features_and_leakage(train)
+
+
+if __name__ == "__main__":
+    main()
