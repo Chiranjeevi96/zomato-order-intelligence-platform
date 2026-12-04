@@ -2,3 +2,12 @@
 __pycache__/
 *.py[cod]
 .env
+# The brief forbids notebooks, images and PDFs in the repo
+*.ipynb
+*.png
+*.jpg
+*.pdf
+
+# Runtime files that stay out of git (later Parts)
+chroma_store/
+logs/predictions.jsonl
