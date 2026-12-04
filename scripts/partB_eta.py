@@ -13,7 +13,11 @@ import sys
 
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import LinearRegression
 from sklearn.metrics import root_mean_squared_error
+from sklearn.model_selection import KFold, cross_val_score
+from sklearn.neighbors import KNeighborsRegressor
+from sklearn.pipeline import Pipeline
 
 # ------------------------------------------------------------
 # Project configuration
@@ -121,6 +125,71 @@ def task2_features_and_leakage(train: pd.DataFrame) -> dict:
         "rank": rank,
         "n_columns": n_columns,
     }
+# ------------------------------------------------------------
+# Task 3 - linear regression and k-nearest neighbours
+# ------------------------------------------------------------
+
+def cv_rmse(model, X: pd.DataFrame, y: pd.Series) -> tuple[float, float]:
+    """Mean and SD of RMSE over 5 shuffled folds of the TRAINING set only."""
+    folds = KFold(n_splits=5, shuffle=True, random_state=SEED)
+    scores = -cross_val_score(model, X, y, cv=folds, scoring="neg_root_mean_squared_error")
+    return float(scores.mean()), float(scores.std())
+
+
+def task3_linear_and_knn(train: pd.DataFrame, freq_counts: dict) -> dict:
+    """Linear regression, kNN with k chosen by CV, and the largest linear coefficients."""
+    X, y = train, train[TARGET]
+
+    # Linear regression: drop='first' one-hot, numeric features standardised.
+    linear = Pipeline([
+        ("prep", make_preprocessor(freq_counts, linear=True)),
+        ("model", LinearRegression()),
+    ])
+    lin_mean, lin_std = cv_rmse(linear, X, y)
+
+    # kNN: distances only make sense when features are on the same scale,
+    # which the StandardScaler inside the preprocessor guarantees.
+    k_rows = []
+    for k in range(3, 32, 2):
+        knn = Pipeline([
+            ("prep", make_preprocessor(freq_counts, linear=False)),
+            ("model", KNeighborsRegressor(n_neighbors=k)),
+        ])
+        mean, std = cv_rmse(knn, X, y)
+        k_rows.append({"k": k, "cv_rmse_mean": mean, "cv_rmse_std": std})
+    k_table = pd.DataFrame(k_rows)
+    best = k_table.loc[k_table["cv_rmse_mean"].idxmin()]
+
+    print("\n=== Task 3: linear regression and k-nearest neighbours ===")
+    print("5-fold CV on the training set (shuffle=True, random_state=42)")
+    print(f"Linear regression CV RMSE: {lin_mean:.4f} (+/- {lin_std:.4f}) minutes")
+    print("\nkNN mean CV RMSE per k:")
+    print(k_table.round(4).to_string(index=False))
+    print(f"Chosen k = {int(best['k'])} (lowest mean CV RMSE {best['cv_rmse_mean']:.4f} minutes)")
+
+    # Coefficients of the linear model fitted on the full training set.
+    linear.fit(X, y)
+    prep = linear.named_steps["prep"].named_steps["columns"]
+    names = prep.get_feature_names_out()
+    coefs = pd.Series(linear.named_steps["model"].coef_, index=names)
+    top3 = coefs.reindex(coefs.abs().sort_values(ascending=False).index).head(3)
+
+    # Numeric features were standardised, so their coefficient is minutes per
+    # one standard deviation; dividing by the SD gives minutes per raw unit.
+    scaler = prep.named_transformers_["num"].named_steps["scale"]
+    sd = pd.Series(scaler.scale_, index=[f"num__{c}" for c in NUMERIC_FEATURES])
+
+    print(f"\nLinear intercept: {linear.named_steps['model'].intercept_:.4f} minutes")
+    print("Three largest linear coefficients by absolute value:")
+    for name, value in top3.items():
+        if name in sd.index:
+            print(f"  {name:28s} {value:+8.4f} min per 1 SD "
+                  f"(1 SD = {sd[name]:.3f}; {value / sd[name]:+.4f} min per unit)")
+        else:
+            print(f"  {name:28s} {value:+8.4f} min vs the baseline (dropped) category")
+
+    return {"linear_cv_rmse": lin_mean, "k_table": k_table, "best_k": int(best["k"]),
+            "knn_cv_rmse": float(best["cv_rmse_mean"]), "top3": top3}
 
 # ------------------------------------------------------------
 # Main
@@ -129,8 +198,8 @@ def task2_features_and_leakage(train: pd.DataFrame) -> dict:
 def main() -> None:
     train, test = load_split()
     task1_framing_and_baseline(train, test)
-    task2_features_and_leakage(train)
-
+    features = task2_features_and_leakage(train)
+    task3_linear_and_knn(train, features["freq_counts"])
 
 if __name__ == "__main__":
     main()
