@@ -124,3 +124,30 @@ Features Lasso set exactly to zero: `items`, `rating`, `hour_sin`, `restaurant_f
 Lasso gave the lowest CV error and did it with 10 fewer features, so city, payment mode, number of items and restaurant rating add almost nothing once distance, weather and rider load are known. Ridge's curve is almost flat up to alpha 3, because with 9,568 rows a small penalty hardly changes the coefficients; its best alpha wins by a tiny margin, but I still follow the rule of lowest CV RMSE. With a very large alpha, Lasso and ElasticNet set every coefficient to zero and only predict the average, which is why their error climbs to 14.56, close to the baseline.
 
 Lasso can set coefficients exactly to zero because its penalty is the absolute value of each coefficient: the cost of keeping a weak feature stays the same all the way down to zero, so it is cheaper to drop it completely. Ridge uses the square of each coefficient, and a square becomes tiny near zero (0.01 squared is 0.0001), so Ridge shrinks weak features towards zero but almost never all the way.
+
+## 5. Tree ensembles (random forest and XGBoost)
+
+One ETA validation split is defined once in `make_validation_split()`: `train_test_split` on the
+training set with `test_size=0.2` and `random_state=42` (7,654 fit rows, 1,914 validation rows).
+It is reused for every validation figure, the random-forest comparison and XGBoost early stopping.
+Tree models use full one-hot encoding (no dropped category).
+
+| Model | Setting | Result |
+| --- | --- | --- |
+| Random forest | 300 trees, `min_samples_leaf=5`, OOB scoring | OOB R2 0.8373, validation R2 0.8358, validation RMSE 5.7977 |
+| XGBoost | up to 2000 trees, learning rate 0.05, max depth 4, early stopping 50 rounds | best iteration 148, validation R2 0.8500, validation RMSE 5.5422 |
+
+Early stopping is used only on this fixed validation split, never inside cross-validation or a
+search, because CV folds do not provide a separate validation set for it.
+
+Top 5 random-forest features:
+
+| Rank | Impurity importance | Value | Permutation importance (validation) | RMSE increase (min) |
+| --- | --- | --- | --- | --- |
+| 1 | distance_km | 0.6698 | distance_km | 9.8702 |
+| 2 | avg_prep_min | 0.1291 | avg_prep_min | 2.8878 |
+| 3 | distance_x_rain | 0.0573 | distance_x_rain | 1.4250 |
+| 4 | rider_load | 0.0304 | rider_load | 0.7295 |
+| 5 | is_peak | 0.0240 | is_peak | 0.7178 |
+
+The OOB R2 (0.8373) and the validation R2 (0.8358) are almost the same, so the out-of-bag estimate is honest and the forest is not overfitting. XGBoost stopped at tree 148 because more trees no longer improved the

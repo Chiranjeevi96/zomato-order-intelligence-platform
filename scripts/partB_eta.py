@@ -13,11 +13,14 @@ import sys
 
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LinearRegression, ElasticNet, Lasso, Ridge
-from sklearn.metrics import root_mean_squared_error
-from sklearn.model_selection import KFold, cross_val_score
+from sklearn.metrics import root_mean_squared_error, r2_score
+from sklearn.model_selection import KFold, cross_val_score, train_test_split
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
+from xgboost import XGBRegressor
 
 # ------------------------------------------------------------
 # Project configuration
@@ -244,6 +247,71 @@ def task4_regularisation(train: pd.DataFrame, freq_counts: dict) -> dict:
     return {"grid": grid, "best": best, "zeroed": zeroed}
 
 # ------------------------------------------------------------
+# Task 5 - tree ensembles: random forest and XGBoost
+# ------------------------------------------------------------
+
+def make_validation_split(train: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The ONE ETA validation split (80/20, seed 42), reused for every val_rmse,
+    the random-forest comparison and XGBoost early stopping."""
+    return train_test_split(train, test_size=0.2, random_state=SEED)
+
+
+def task5_tree_ensembles(train: pd.DataFrame, freq_counts: dict) -> dict:
+    """Random forest (OOB vs validation R2) and XGBoost with early stopping."""
+    fit_part, val_part = make_validation_split(train)
+    y_fit, y_val = fit_part[TARGET], val_part[TARGET]
+
+    # Tree models keep every dummy (linear=False); the preprocessor is fitted
+    # on the 80% fit portion only, then applied unchanged to the 20% validation part.
+    prep = make_preprocessor(freq_counts, linear=False)
+    X_fit = prep.fit_transform(fit_part)
+    X_val = prep.transform(val_part)
+    names = [n.split("__", 1)[1] for n in prep.named_steps["columns"].get_feature_names_out()]
+
+    # Random forest with out-of-bag scoring: each tree is scored on the rows
+    # left out of its bootstrap sample, a free "inner" validation estimate.
+    rf = RandomForestRegressor(n_estimators=300, min_samples_leaf=5, oob_score=True,
+                               n_jobs=-1, random_state=SEED)
+    rf.fit(X_fit, y_fit)
+    rf_val_pred = rf.predict(X_val)
+
+    # XGBoost: up to 2000 trees, stops when validation RMSE has not improved for 50 rounds.
+    xgb = XGBRegressor(n_estimators=2000, learning_rate=0.05, max_depth=4,
+                       early_stopping_rounds=50, eval_metric="rmse", random_state=SEED)
+    xgb.fit(X_fit, y_fit, eval_set=[(X_val, y_val)], verbose=False)
+    xgb_val_pred = xgb.predict(X_val)
+
+    print("\n=== Task 5: tree ensembles (random forest and XGBoost) ===")
+    print(f"ETA validation split: {len(fit_part)} fit rows / {len(val_part)} validation rows "
+          f"(test_size=0.2, random_state={SEED})")
+    print(f"Random forest  OOB R2        : {rf.oob_score_:.4f}")
+    print(f"Random forest  validation R2 : {r2_score(y_val, rf_val_pred):.4f}")
+    print(f"Random forest  validation RMSE: {root_mean_squared_error(y_val, rf_val_pred):.4f} minutes")
+    print(f"XGBoost best iteration       : {xgb.best_iteration} (of up to 2000; early stopping 50 rounds)")
+    print(f"XGBoost validation R2        : {r2_score(y_val, xgb_val_pred):.4f}")
+    print(f"XGBoost validation RMSE      : {root_mean_squared_error(y_val, xgb_val_pred):.4f} minutes")
+
+    # Two importance rankings for the random forest.
+    impurity = pd.Series(rf.feature_importances_, index=names).sort_values(ascending=False)
+    perm = permutation_importance(rf, X_val, y_val, n_repeats=5, random_state=SEED,
+                                  scoring="neg_root_mean_squared_error", n_jobs=-1)
+    permutation = pd.Series(perm.importances_mean, index=names).sort_values(ascending=False)
+
+    top5 = pd.DataFrame({
+        "rank": range(1, 6),
+        "impurity_feature": impurity.index[:5],
+        "impurity": impurity.values[:5].round(4),
+        "permutation_feature": permutation.index[:5],
+        "rmse_increase_min": permutation.values[:5].round(4),
+    })
+    print("\nTop 5 random-forest features (impurity on the fit data; permutation on validation):")
+    print(top5.to_string(index=False))
+
+    return {"fit_part": fit_part, "val_part": val_part,
+            "rf_oob_r2": rf.oob_score_, "xgb_best_iteration": xgb.best_iteration,
+            "impurity": impurity, "permutation": permutation}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -253,6 +321,7 @@ def main() -> None:
     features = task2_features_and_leakage(train)
     task3_linear_and_knn(train, features["freq_counts"])
     task4_regularisation(train, features["freq_counts"])
+    task5_tree_ensembles(train, features["freq_counts"])
 
 if __name__ == "__main__":
     main()
