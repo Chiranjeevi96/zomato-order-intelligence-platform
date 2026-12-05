@@ -153,3 +153,46 @@ Top 5 random-forest features:
 The OOB R2 (0.8373) and the validation R2 (0.8358) are almost the same, so the out-of-bag estimate is honest and the forest is not overfitting. XGBoost stopped at tree 148 because more trees no longer improved the validation error. Neither tree model beats Lasso (CV RMSE about 5.41): delivery time in this data mostly adds up from separate effects such as minutes per km and extra minutes for rain, which a linear model captures directly, while trees have to copy a straight line with many small steps.
 
 Both importance methods agree on the top 5 here, with distance far ahead. They can disagree in general because impurity importance is measured on the training data and favours numeric features with many possible split points, while permutation importance is measured on validation data and shows what really helps on unseen orders. When two features carry the same information, permutation importance can also rate both low, because shuffling one leaves the other to do the job.
+
+## 6. Tuning and experiment log
+
+Protocol: every candidate is scored with the same 5-fold CV on the training set (`shuffle=True`,
+`random_state=42`) and the same ETA validation split. The model with the lowest mean CV RMSE is
+chosen, refitted on the full training set and evaluated on the test set once.
+
+- Exhaustive grid search: ElasticNet, `alpha` in {0.0003, 0.001, 0.003, 0.01, 0.03} x
+  `l1_ratio` in {0.1, 0.5, 0.9, 1.0} = 20 configurations.
+- Randomised search: XGBoost, 25 sampled configurations (`n_estimators` 100-800, `max_depth` 2-6,
+  `learning_rate` 0.01-0.2 log scale, `min_child_weight` 1-10, `reg_lambda` 0.1-10 log scale).
+  Tree counts are fixed; there is no early stopping inside CV or the searches.
+
+Experiment log: `experiments/experiment_log.csv`, 14 rows, `data_version` =
+`00e17bb4d25310fac693d2bebc54a64cba72cacb88742595b17b18d3ea43919d` (SHA-256 of `data/train.csv`).
+
+| run_id | Model | Parameters | CV RMSE mean | CV RMSE SD | val RMSE |
+| --- | --- | --- | --- | --- | --- |
+| R01 | LinearRegression | - | 5.4176 | 0.1695 | 5.4151 |
+| R02 | KNeighborsRegressor | k = 17 | 7.2917 | 0.2227 | 7.1565 |
+| R03 | Ridge | alpha 0.316228 | 5.4176 | 0.1695 | 5.4149 |
+| R04 | Lasso | alpha 0.01 | 5.4145 | 0.1690 | 5.4090 |
+| R05 | ElasticNet | alpha 0.001, l1_ratio 0.5 | 5.4174 | 0.1695 | 5.4124 |
+| R06 | RandomForestRegressor | 300 trees, min_samples_leaf 5 | 5.8464 | 0.1681 | 5.7977 |
+| R07 | XGBRegressor | 149 trees, lr 0.05, depth 4 | 5.5571 | 0.1695 | 5.5422 |
+| R08 | ElasticNet (grid 1st) | alpha 0.01, l1_ratio 1.0 | 5.4145 | 0.1690 | 5.4090 |
+| R09 | ElasticNet (grid 2nd) | alpha 0.003, l1_ratio 1.0 | 5.4159 | 0.1692 | 5.4124 |
+| R10 | ElasticNet (grid 3rd) | alpha 0.01, l1_ratio 0.9 | 5.4161 | 0.1693 | 5.4066 |
+| R11 | XGBRegressor (random 1st) | 653 trees, lr 0.043898, depth 2, mcw 10, lambda 0.756263 | 5.5134 | 0.1817 | 5.5058 |
+| R12 | XGBRegressor (random 2nd) | 620 trees, lr 0.050823, depth 2, mcw 1, lambda 3.503398 | 5.5194 | 0.1803 | 5.5101 |
+| R13 | XGBRegressor (random 3rd) | 439 trees, lr 0.031728, depth 3, mcw 5, lambda 0.303425 | 5.5411 | 0.1754 | 5.5481 |
+
+FINAL row (chosen model):
+
+| Model | CV RMSE mean | val RMSE (before refit) | Test RMSE | Test MAE | Test R2 |
+| --- | --- | --- | --- | --- | --- |
+| Lasso, alpha 0.01 | 5.4145 | 5.4090 | 5.5793 | 4.1482 | 0.8569 |
+
+Result: the final test RMSE is 5.5793 minutes against a baseline of 14.7496 minutes, a 62.2% reduction, so the 30% success criterion (RMSE <= 10.3247) is met.
+
+Lasso was chosen because it had the lowest mean CV RMSE. R08 is the same model as R04, because ElasticNet with `l1_ratio=1.0` is exactly Lasso, so the grid search confirmed the task 4 result independently. Tuned XGBoost (best 5.5134) still did not beat Lasso, and its best settings all used shallow trees of depth 2 to 3, the closest a tree model gets to adding up separate effects. The test RMSE (5.58) is a little higher than the CV RMSE (5.41), which is normal for new data; the gap is small, so the model generalises well. In business terms, the estimate is typically off by about 4 minutes (MAE 4.15).
+
+Reproducibility note: XGBoost row subsampling (`subsample`) was left out of the search because its random draws come from the C++ library and differ between Windows and Linux. Without it, the experiment log is identical on both systems (checked with SHA-256).

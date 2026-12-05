@@ -9,15 +9,20 @@ final figures after every choice has been made.
 """
 
 from pathlib import Path
+import hashlib
+import json
 import sys
 
 import numpy as np
 import pandas as pd
+from scipy.stats import loguniform, randint
+from sklearn.base import clone
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
-from sklearn.linear_model import LinearRegression, ElasticNet, Lasso, Ridge
-from sklearn.metrics import root_mean_squared_error, r2_score
-from sklearn.model_selection import KFold, cross_val_score, train_test_split
+from sklearn.linear_model import ElasticNet, Lasso, LinearRegression, Ridge
+from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+from sklearn.model_selection import (GridSearchCV, KFold, RandomizedSearchCV, cross_val_score,
+                                     train_test_split)
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
 from xgboost import XGBRegressor
@@ -312,16 +317,160 @@ def task5_tree_ensembles(train: pd.DataFrame, freq_counts: dict) -> dict:
             "impurity": impurity, "permutation": permutation}
 
 # ------------------------------------------------------------
+# Task 6 - tuning and experiment log
+# ------------------------------------------------------------
+
+EXPERIMENT_LOG = PROJECT_ROOT / "experiments" / "experiment_log.csv"
+LOG_COLUMNS = ["run_id", "model", "data_version", "params_json", "cv_rmse_mean", "cv_rmse_std",
+               "val_rmse", "test_rmse", "test_mae", "test_r2", "notes"]
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 fingerprint of a file (used as data_version)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def make_pipeline(freq_counts: dict, model, linear: bool) -> Pipeline:
+    """build_features -> impute/scale/one-hot -> model, as one object."""
+    return Pipeline([("prep", make_preprocessor(freq_counts, linear=linear)), ("model", model)])
+
+
+def val_rmse(pipe: Pipeline, fit_part: pd.DataFrame, val_part: pd.DataFrame) -> float:
+    """Fit on the 80% fit portion of the ETA validation split, score on the 20%."""
+    fitted = clone(pipe).fit(fit_part, fit_part[TARGET])
+    return float(root_mean_squared_error(val_part[TARGET], fitted.predict(val_part)))
+
+
+def task6_tuning_and_log(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict,
+                         t1: dict, t3: dict, t4: dict, t5: dict) -> dict:
+    """Grid search, random search, experiment log and ONE final test evaluation."""
+    X, y = train, train[TARGET]
+    folds = KFold(n_splits=5, shuffle=True, random_state=SEED)
+    fit_part, val_part = t5["fit_part"], t5["val_part"]
+    data_version = file_sha256(TRAIN_PATH)
+    alphas = {name: round(float(a), 6) for name, a in t4["best"]["alpha"].items()}
+
+    # Candidates from tasks 3-5, each scored with the same CV folds and validation split.
+    candidates = [
+        ("LinearRegression", LinearRegression(), True, {}),
+        ("KNeighborsRegressor", KNeighborsRegressor(n_neighbors=t3["best_k"]), False,
+         {"n_neighbors": t3["best_k"]}),
+        ("Ridge", Ridge(alpha=alphas["Ridge"]), True, {"alpha": alphas["Ridge"]}),
+        ("Lasso", Lasso(alpha=alphas["Lasso"], max_iter=20000), True, {"alpha": alphas["Lasso"]}),
+        ("ElasticNet", ElasticNet(alpha=alphas["ElasticNet"], l1_ratio=0.5, max_iter=20000), True,
+         {"alpha": alphas["ElasticNet"], "l1_ratio": 0.5}),
+        ("RandomForestRegressor",
+         RandomForestRegressor(n_estimators=300, min_samples_leaf=5, n_jobs=-1, random_state=SEED),
+         False, {"n_estimators": 300, "min_samples_leaf": 5}),
+        # Early stopping is NOT used inside CV: the tree count found on the
+        # validation split in task 5 is fixed instead.
+        ("XGBRegressor",
+         XGBRegressor(n_estimators=t5["xgb_best_iteration"] + 1, learning_rate=0.05, max_depth=4,
+                      random_state=SEED),
+         False, {"n_estimators": t5["xgb_best_iteration"] + 1, "learning_rate": 0.05, "max_depth": 4}),
+    ]
+
+    runs = []
+    for name, model, linear, params in candidates:
+        pipe = make_pipeline(freq_counts, model, linear)
+        mean, std = cv_rmse(pipe, X, y)
+        runs.append({"model": name, "params": params, "cv_rmse_mean": mean, "cv_rmse_std": std,
+                     "val_rmse": val_rmse(pipe, fit_part, val_part), "pipe": pipe,
+                     "notes": "task 3-5 configuration"})
+
+    # Exhaustive grid search: ElasticNet, alpha x l1_ratio (5 x 4 = 20 configurations).
+    grid = GridSearchCV(
+        make_pipeline(freq_counts, ElasticNet(max_iter=20000), linear=True),
+        {"model__alpha": [0.0003, 0.001, 0.003, 0.01, 0.03],
+         "model__l1_ratio": [0.1, 0.5, 0.9, 1.0]},
+        cv=folds, scoring="neg_root_mean_squared_error")
+    grid.fit(X, y)
+
+    # Randomised search: XGBoost, 25 sampled configurations, fixed tree counts.
+    # No row subsampling: XGBoost's subsample draws come from the C++ library's random
+    # generator, which differs between Windows and Linux, so results would not reproduce.
+    rand = RandomizedSearchCV(
+        make_pipeline(freq_counts, XGBRegressor(random_state=SEED), linear=False),
+        {"model__n_estimators": randint(100, 801),
+         "model__max_depth": randint(2, 7),
+         "model__learning_rate": loguniform(0.01, 0.2),
+         "model__reg_lambda": loguniform(0.1, 10.0),
+         "model__min_child_weight": randint(1, 11)},
+        n_iter=25, cv=folds, scoring="neg_root_mean_squared_error", random_state=SEED)
+    rand.fit(X, y)
+
+    # Log the three best configurations of each search.
+    for search, label in [(grid, "grid search"), (rand, "random search")]:
+        res = pd.DataFrame(search.cv_results_).sort_values("rank_test_score").head(3)
+        for _, row in res.iterrows():
+            params = {k.replace("model__", ""): (round(float(v), 6) if isinstance(v, float) else int(v))
+                      for k, v in row["params"].items()}
+            pipe = clone(search.estimator).set_params(**row["params"])
+            runs.append({"model": type(search.estimator.named_steps["model"]).__name__,
+                         "params": params, "cv_rmse_mean": -row["mean_test_score"],
+                         "cv_rmse_std": row["std_test_score"],
+                         "val_rmse": val_rmse(pipe, fit_part, val_part), "pipe": pipe,
+                         "notes": f"{label} rank {int(row['rank_test_score'])} of {len(search.cv_results_['params'])}"})
+
+    # Choose by mean CV RMSE (training data only), then evaluate on test ONCE.
+    best = min(runs, key=lambda r: r["cv_rmse_mean"])
+    final_pipe = clone(best["pipe"]).fit(X, y)
+    pred = final_pipe.predict(test)
+    test_rmse = float(root_mean_squared_error(test[TARGET], pred))
+    test_mae = float(mean_absolute_error(test[TARGET], pred))
+    test_r2 = float(r2_score(test[TARGET], pred))
+
+    rows = []
+    for i, run in enumerate(runs, start=1):
+        rows.append({"run_id": f"R{i:02d}", "model": run["model"], "data_version": data_version,
+                     "params_json": json.dumps(run["params"], sort_keys=True),
+                     "cv_rmse_mean": round(run["cv_rmse_mean"], 4),
+                     "cv_rmse_std": round(run["cv_rmse_std"], 4),
+                     "val_rmse": round(run["val_rmse"], 4),
+                     "test_rmse": "", "test_mae": "", "test_r2": "", "notes": run["notes"]})
+    rows.append({"run_id": "FINAL", "model": best["model"], "data_version": data_version,
+                 "params_json": json.dumps(best["params"], sort_keys=True),
+                 "cv_rmse_mean": round(best["cv_rmse_mean"], 4),
+                 "cv_rmse_std": round(best["cv_rmse_std"], 4),
+                 "val_rmse": round(best["val_rmse"], 4),
+                 "test_rmse": round(test_rmse, 4), "test_mae": round(test_mae, 4),
+                 "test_r2": round(test_r2, 4),
+                 "notes": "lowest mean CV RMSE; val_rmse before refit; refit on full training set; test used once"})
+    log = pd.DataFrame(rows, columns=LOG_COLUMNS)
+    EXPERIMENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    log.to_csv(EXPERIMENT_LOG, index=False, lineterminator="\n")
+
+    print("\n=== Task 6: tuning and experiment log ===")
+    print(f"data_version (SHA-256 of data/train.csv): {data_version}")
+    print(f"Grid search   : ElasticNet, {len(grid.cv_results_['params'])} configurations "
+          f"(alpha x l1_ratio), best {grid.best_params_}")
+    print(f"Random search : XGBoost, {len(rand.cv_results_['params'])} sampled configurations, "
+          f"best CV RMSE {-rand.best_score_:.4f}")
+    print(f"\nExperiment log written: experiments/experiment_log.csv ({len(log)} rows)")
+    print(log[["run_id", "model", "cv_rmse_mean", "cv_rmse_std", "val_rmse",
+               "test_rmse", "test_mae", "test_r2"]].to_string(index=False))
+    print(f"\nChosen model (lowest mean CV RMSE): {best['model']} {json.dumps(best['params'])}")
+    print(f"FINAL test RMSE {test_rmse:.4f} | MAE {test_mae:.4f} | R2 {test_r2:.4f}")
+    reduction = 1 - test_rmse / t1["baseline_rmse"]
+    print(f"Baseline test RMSE {t1['baseline_rmse']:.4f} -> reduction {reduction:.1%} "
+          f"(target 30%): {'MET' if reduction >= IMPROVEMENT_TARGET else 'NOT MET'}")
+
+    return {"final_pipe": final_pipe, "best": best, "test_rmse": test_rmse,
+            "test_pred": pred, "log": log}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
 def main() -> None:
     train, test = load_split()
-    task1_framing_and_baseline(train, test)
+    t1 = task1_framing_and_baseline(train, test)
     features = task2_features_and_leakage(train)
-    task3_linear_and_knn(train, features["freq_counts"])
-    task4_regularisation(train, features["freq_counts"])
-    task5_tree_ensembles(train, features["freq_counts"])
+    freq_counts = features["freq_counts"]
+    t3 = task3_linear_and_knn(train, features["freq_counts"])
+    t4 = task4_regularisation(train, features["freq_counts"])
+    t5 = task5_tree_ensembles(train, features["freq_counts"])
+    task6_tuning_and_log(train, test, freq_counts, t1,t3, t4, t5)
 
 if __name__ == "__main__":
     main()
