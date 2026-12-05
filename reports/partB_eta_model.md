@@ -1,0 +1,90 @@
+# Part B Stage 1 - Delivery-time (ETA) model
+
+Script: `scripts/partB_eta.py` (run from the project root: `python scripts/partB_eta.py`).
+Feature code: `src/features.py`.
+
+Protocol: every choice (features, k, penalty strength, tuning) is made with cross-validation
+or the validation split on the training set only. The test set is used once, at the end,
+to report figures for the single chosen model.
+
+## 1. Problem framing and baseline
+
+| Item | Value |
+| --- | --- |
+| Target | `delivery_time_min` (minutes) |
+| Problem type | Supervised regression |
+| Metric | RMSE in minutes (lower is better) |
+| Rows | 9,568 train / 2,392 test (Part A split) |
+| Baseline | Predict the training mean, 53.9166 minutes, for every order |
+| Baseline test RMSE | 14.7496 minutes (reporting figure only, not used for any choice) |
+| Success criterion | Final test RMSE <= 10.3247 minutes (at least 30% below baseline) |
+
+If we told every customer 54 minutes without looking at distance, weather or anything else, the estimate would typically be off by about 15 minutes. This is the baseline: the score of a model that knows nothing about the order. Any real model must beat it, otherwise it is useless. Our target is at least 30% better, which means a final test RMSE of 10.32 minutes or less.
+
+## 2. Features, pipeline and leakage register
+
+`build_features(df, freq_counts)` is the first step of the pipeline
+(`FunctionTransformer(build_features, kw_args={"freq_counts": freq_counts})`), so training and
+serving build features with the same code.
+
+| Feature | How it is built |
+| --- | --- |
+| Restaurant attributes | Left join of `restaurants.csv` (`cuisine`, `rating`, `avg_prep_min`, `price_tier`) |
+| `is_peak` | 1 if the order hour is 19, 20 or 21, else 0 |
+| `hour_sin`, `hour_cos` | Hour placed on a circle: sin and cos of sin and cos of `2 * pi * hour / 24` |
+| `restaurant_freq` | Order count per restaurant from the training set; unseen restaurant gets 0 |
+| `distance_x_rain` | Interaction: `distance_km` x (1 if weather is rain or heavy_rain) |
+| `distance_band` | Binned: short (< 2 km), medium (2 to < 5 km), long (>= 5 km) |
+
+After this step a `ColumnTransformer` imputes numbers with the training median and scales them,
+imputes categories with the most frequent training value, and one-hot encodes them with
+`handle_unknown="ignore"`. Linear models use `drop="first"`; tree models keep every dummy.
+All statistics are learned from the training set only.
+
+Rank check (linear design matrix): 9,568 rows x 29 columns; rank with intercept = 30 = 29 + 1,
+so the matrix has full column rank and no dummy trap.
+
+Time goes round like a clock, but as a plain number 23 and 0 look 23 hours apart when they are really only one hour apart. Sine and cosine place each hour on a circle, so 23:00 and 00:00 sit next to each other. We need both values: in the sample, 13:00 and 23:00 have the same sine (-0.259) but different cosines (-0.966 and +0.966), so sine alone would mix them up.
+
+### Leakage register
+
+| Column | Used? | Reason |
+| --- | --- | --- |
+| `delivery_time_min` | No | The target itself |
+| `order_id` | No | Identifier with no meaning; the model would memorise rows |
+| `cancelled` | No | Outcome recorded after the order |
+| `refund_issued` | No | Outcome recorded after the order |
+| `prep_time_min` | No | Actual kitchen time is only known after cooking; `avg_prep_min` is used instead |
+| `rider_load` | Yes | Known once a rider is assigned, when the estimate is shown and refreshed |
+| `customer_id` | No | Identifier; the model would memorise customers |
+| `restaurant_id` | No (raw) | Replaced by `restaurant_freq` |
+| `order_ts` | No (raw) | Replaced by `hour_sin`, `hour_cos` and `is_peak` |
+
+I dropped prep_time_min because it is the actual cooking time, which is only known after the kitchen finishes, after the customer has already seen the estimate. Using it would mean using the future, so I use the restaurant's usual prep time (avg_prep_min) instead. I kept rider_load because the estimate is shown and updated once a rider is assigned, and at that moment the rider's current load is known.
+
+## 3. Linear regression and k-nearest neighbours
+
+5-fold cross-validation on the training set (`shuffle=True`, `random_state=42`).
+
+| Model | Mean CV RMSE (minutes) | SD |
+| --- | --- | --- |
+| Linear regression | 5.4176 | 0.1695 |
+| kNN, best k = 17 | 7.2917 | 0.2227 |
+
+Mean CV RMSE per k (kNN, features scaled):
+
+| k | 3 | 5 | 7 | 9 | 11 | 13 | 15 | 17 | 19 | 21 | 23 | 25 | 27 | 29 | 31 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| CV RMSE | 8.0164 | 7.5907 | 7.3998 | 7.3282 | 7.3230 | 7.3029 | 7.2938 | **7.2917** | 7.3030 | 7.3256 | 7.3440 | 7.3677 | 7.3807 | 7.3912 | 7.4026 |
+
+With very few neighbours (k = 3) the prediction copies the noise of just three orders, so the error is high (8.02). The error is lowest at k = 17 (7.29), where there are enough neighbours to average out the noise but they are still similar orders. After that the error rises slowly because the extra neighbours are less alike. Linear regression (5.42) beats kNN because delivery time here mostly adds up from separate effects: minutes per km, extra minutes for rain and for rider load. That is exactly what a linear model assumes, while kNN struggles to find truly similar orders across many columns.
+
+Three largest linear coefficients (absolute value), intercept 51.5391 minutes:
+
+| Feature | Coefficient | Meaning in minutes |
+| --- | --- | --- |
+| `weather_heavy_rain` | +14.0300 | Versus `clear` weather (the dropped baseline category) |
+| `distance_km` | +11.2852 per 1 SD (1 SD = 2.711 km) | About +4.16 minutes per extra km |
+| `weather_rain` | +5.9627 | Versus `clear` weather (the dropped baseline category) |
+
+This number is a comparison, not a total. Because we used drop='first', one weather category was dropped and became the baseline, which is clear weather. So +14.03 means a heavy-rain order is predicted to take about 14 minutes longer than the same order in clear weather, with distance, rider load and everything else kept the same. In the same way, rain adds about 6 minutes compared with clear. The raw averages agree: heavy rain 65.67 minutes against clear 51.45, a gap of about 14.
