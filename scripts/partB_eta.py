@@ -13,7 +13,7 @@ import sys
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, ElasticNet, Lasso, Ridge
 from sklearn.metrics import root_mean_squared_error
 from sklearn.model_selection import KFold, cross_val_score
 from sklearn.neighbors import KNeighborsRegressor
@@ -192,6 +192,58 @@ def task3_linear_and_knn(train: pd.DataFrame, freq_counts: dict) -> dict:
             "knn_cv_rmse": float(best["cv_rmse_mean"]), "top3": top3}
 
 # ------------------------------------------------------------
+# Task 4 - regularisation: Ridge, Lasso and ElasticNet
+# ------------------------------------------------------------
+
+ALPHA_GRID = np.logspace(-4, 3, 15)  # 15 values from 0.0001 to 1000, evenly spaced on a log scale
+
+
+def task4_regularisation(train: pd.DataFrame, freq_counts: dict) -> dict:
+    """Choose each model's penalty strength (alpha) by 5-fold CV on the training set."""
+    X, y = train, train[TARGET]
+    families = {
+        "Ridge": lambda a: Ridge(alpha=a),
+        "Lasso": lambda a: Lasso(alpha=a, max_iter=20000),
+        "ElasticNet": lambda a: ElasticNet(alpha=a, l1_ratio=0.5, max_iter=20000),
+    }
+
+    rows = []
+    for family, make_model in families.items():
+        for alpha in ALPHA_GRID:
+            pipe = Pipeline([
+                ("prep", make_preprocessor(freq_counts, linear=True)),
+                ("model", make_model(alpha)),
+            ])
+            mean, _ = cv_rmse(pipe, X, y)
+            rows.append({"model": family, "alpha": alpha, "cv_rmse_mean": mean})
+    grid = pd.DataFrame(rows)
+    table = grid.pivot(index="alpha", columns="model", values="cv_rmse_mean")[list(families)]
+    best = grid.loc[grid.groupby("model")["cv_rmse_mean"].idxmin()].set_index("model").loc[list(families)]
+
+    print("\n=== Task 4: regularisation (Ridge, Lasso, ElasticNet) ===")
+    print("Mean 5-fold CV RMSE (minutes) per alpha; ElasticNet uses l1_ratio=0.5")
+    print(table.round(4).to_string(float_format=lambda v: f"{v:.4f}"))
+    print("\nChosen penalty strength (lowest mean CV RMSE):")
+    for family, row in best.iterrows():
+        print(f"  {family:10s} alpha = {row['alpha']:g}  CV RMSE = {row['cv_rmse_mean']:.4f}")
+
+    # Refit each chosen model on the full training set and count zero coefficients.
+    print("\nCoefficients set exactly to zero (refit on the full training set):")
+    zeroed = {}
+    for family, row in best.iterrows():
+        pipe = Pipeline([
+            ("prep", make_preprocessor(freq_counts, linear=True)),
+            ("model", families[family](row["alpha"])),
+        ])
+        pipe.fit(X, y)
+        names = pipe.named_steps["prep"].named_steps["columns"].get_feature_names_out()
+        coefs = pd.Series(pipe.named_steps["model"].coef_, index=names)
+        zeroed[family] = list(coefs[coefs == 0].index)
+        print(f"  {family:10s} {len(zeroed[family])} of {len(coefs)}: {zeroed[family]}")
+
+    return {"grid": grid, "best": best, "zeroed": zeroed}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -200,6 +252,7 @@ def main() -> None:
     task1_framing_and_baseline(train, test)
     features = task2_features_and_leakage(train)
     task3_linear_and_knn(train, features["freq_counts"])
+    task4_regularisation(train, features["freq_counts"])
 
 if __name__ == "__main__":
     main()

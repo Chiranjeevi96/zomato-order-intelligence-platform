@@ -88,3 +88,39 @@ Three largest linear coefficients (absolute value), intercept 51.5391 minutes:
 | `weather_rain` | +5.9627 | Versus `clear` weather (the dropped baseline category) |
 
 This number is a comparison, not a total. Because we used drop='first', one weather category was dropped and became the baseline, which is clear weather. So +14.03 means a heavy-rain order is predicted to take about 14 minutes longer than the same order in clear weather, with distance, rider load and everything else kept the same. In the same way, rain adds about 6 minutes compared with clear. The raw averages agree: heavy rain 65.67 minutes against clear 51.45, a gap of about 14.
+
+## 4. Regularisation (Ridge, Lasso, ElasticNet)
+
+Penalty strength (alpha) chosen by 5-fold CV on the training set over a log grid of 15 values
+from 0.0001 to 1000. ElasticNet uses `l1_ratio=0.5`.
+
+| alpha | Ridge | Lasso | ElasticNet |
+| --- | --- | --- | --- |
+| 0.0001 | 5.4176 | 5.4175 | 5.4175 |
+| 0.000316 | 5.4176 | 5.4174 | 5.4175 |
+| 0.001 | 5.4176 | 5.4169 | **5.4174** |
+| 0.003162 | 5.4176 | 5.4159 | 5.4185 |
+| 0.01 | 5.4176 | **5.4145** | 5.4312 |
+| 0.031623 | 5.4176 | 5.4178 | 5.5088 |
+| 0.1 | 5.4176 | 5.4606 | 5.7434 |
+| 0.316228 | **5.4176** | 5.7786 | 6.2182 |
+| 1 | 5.4176 | 6.4877 | 7.6210 |
+| 3.162278 | 5.4176 | 8.6740 | 10.6956 |
+| 10 | 5.4186 | 13.5031 | 13.6479 |
+| 31.622777 | 5.4274 | 14.5551 | 14.5551 |
+| 100 | 5.4815 | 14.5551 | 14.5551 |
+| 316.227766 | 5.6609 | 14.5551 | 14.5551 |
+| 1000 | 6.0125 | 14.5551 | 14.5551 |
+
+| Model | Chosen alpha | Mean CV RMSE (minutes) | Coefficients set to zero |
+| --- | --- | --- | --- |
+| Ridge | 0.316228 | 5.4176 | 0 of 29 |
+| Lasso | 0.01 | 5.4145 | 10 of 29 |
+| ElasticNet | 0.001 | 5.4174 | 0 of 29 |
+
+Features Lasso set exactly to zero: `items`, `rating`, `hour_sin`, `restaurant_freq`,
+`city_Delhi`, `city_Mumbai`, `city_Pune`, `payment_mode_cod`, `payment_mode_wallet`, `cuisine_Pizza`.
+
+Lasso gave the lowest CV error and did it with 10 fewer features, so city, payment mode, number of items and restaurant rating add almost nothing once distance, weather and rider load are known. Ridge's curve is almost flat up to alpha 3, because with 9,568 rows a small penalty hardly changes the coefficients; its best alpha wins by a tiny margin, but I still follow the rule of lowest CV RMSE. With a very large alpha, Lasso and ElasticNet set every coefficient to zero and only predict the average, which is why their error climbs to 14.56, close to the baseline.
+
+Lasso can set coefficients exactly to zero because its penalty is the absolute value of each coefficient: the cost of keeping a weak feature stays the same all the way down to zero, so it is cheaper to drop it completely. Ridge uses the square of each coefficient, and a square becomes tiny near zero (0.01 squared is 0.0001), so Ridge shrinks weak features towards zero but almost never all the way.
