@@ -150,4 +150,6 @@ Top 5 random-forest features:
 | 4 | rider_load | 0.0304 | rider_load | 0.7295 |
 | 5 | is_peak | 0.0240 | is_peak | 0.7178 |
 
-The OOB R2 (0.8373) and the validation R2 (0.8358) are almost the same, so the out-of-bag estimate is honest and the forest is not overfitting. XGBoost stopped at tree 148 because more trees no longer improved the
+The OOB R2 (0.8373) and the validation R2 (0.8358) are almost the same, so the out-of-bag estimate is honest and the forest is not overfitting. XGBoost stopped at tree 148 because more trees no longer improved the validation error. Neither tree model beats Lasso (CV RMSE about 5.41): delivery time in this data mostly adds up from separate effects such as minutes per km and extra minutes for rain, which a linear model captures directly, while trees have to copy a straight line with many small steps.
+
+Both importance methods agree on the top 5 here, with distance far ahead. They can disagree in general because impurity importance is measured on the training data and favours numeric features with many possible split points, while permutation importance is measured on validation data and shows what really helps on unseen orders. When two features carry the same information, permutation importance can also rate both low, because shuffling one leaves the other to do the job.
