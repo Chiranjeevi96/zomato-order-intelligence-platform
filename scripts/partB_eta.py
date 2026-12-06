@@ -13,6 +13,7 @@ import hashlib
 import json
 import sys
 
+import joblib
 import numpy as np
 import pandas as pd
 from scipy.stats import loguniform, randint
@@ -35,8 +36,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.features import (CATEGORICAL_FEATURES, LEAKAGE_REGISTER, NUMERIC_FEATURES,  # noqa: E402
-                          build_features, make_preprocessor)
+from src.features import (CATEGORICAL_FEATURES, DISTANCE_BAND_EDGES, DISTANCE_BAND_LABELS,  # noqa: E402
+                          LEAKAGE_REGISTER, NUMERIC_FEATURES, build_features, make_preprocessor)
 
 DATA_DIR = PROJECT_ROOT / "data"
 TRAIN_PATH = DATA_DIR / "train.csv"
@@ -459,6 +460,101 @@ def task6_tuning_and_log(train: pd.DataFrame, test: pd.DataFrame, freq_counts: d
             "test_pred": pred, "log": log}
 
 # ------------------------------------------------------------
+# Task 7 - residual and segment analysis (test set, final model only)
+# ------------------------------------------------------------
+
+def segment_table(frame: pd.DataFrame, by: str) -> pd.DataFrame:
+    """Orders, RMSE, residual mean and residual SD for each value of one column."""
+    rows = []
+    for value, part in frame.groupby(by, observed=True):
+        rows.append({by: value, "orders": len(part),
+                     "rmse": float(np.sqrt((part["residual"] ** 2).mean())),
+                     "residual_mean": float(part["residual"].mean()),
+                     "residual_sd": float(part["residual"].std())})
+    return pd.DataFrame(rows)
+
+
+def task7_error_analysis(test: pd.DataFrame, t6: dict) -> dict:
+    """Where is the final model reliable, and where is it not?"""
+    frame = test[["city", "distance_km", TARGET]].copy()
+    frame["predicted"] = t6["test_pred"]
+    frame["residual"] = frame[TARGET] - frame["predicted"]   # actual - predicted
+    # Same band edges as the distance_band feature; missing distance gets no band.
+    frame["band"] = pd.cut(frame["distance_km"], bins=DISTANCE_BAND_EDGES,
+                           labels=DISTANCE_BAND_LABELS, right=False)
+
+    by_city = segment_table(frame, "city").sort_values("rmse", ascending=False)
+    by_city["missing_distance"] = by_city["city"].map(
+        frame.groupby("city")["distance_km"].apply(lambda d: int(d.isna().sum())))
+    by_band = segment_table(frame.dropna(subset=["band"]), "band")
+    missing = frame[frame["distance_km"].isna()]
+    missing_row = {"orders": len(missing),
+                   "rmse": float(np.sqrt((missing["residual"] ** 2).mean())),
+                   "residual_sd": float(missing["residual"].std())}
+
+    print("\n=== Task 7: residual and segment analysis (test set) ===")
+    print(f"Residual (actual - predicted): mean {frame['residual'].mean():+.4f} | "
+          f"SD {frame['residual'].std():.4f} minutes over {len(frame)} orders")
+    print(f"Typically off by about {t6['test_rmse']:.1f} minutes (RMSE); "
+          f"half of orders within {frame['residual'].abs().median():.1f} minutes")
+    print("\nBy city:")
+    print(by_city.round(4).to_string(index=False))
+    print("\nBy distance band (short < 2 km, medium 2 to < 5 km, long >= 5 km):")
+    print(by_band.round(4).to_string(index=False))
+    print(f"\nMissing distance (no band): {missing_row['orders']} orders | "
+          f"RMSE {missing_row['rmse']:.4f} | residual SD {missing_row['residual_sd']:.4f}")
+
+    widens = by_band["residual_sd"].is_monotonic_increasing
+    print("Error spread " + ("widens" if widens else "does not widen steadily")
+          + " with distance (residual SD short -> medium -> long: "
+          + ", ".join(f"{v:.2f}" for v in by_band["residual_sd"]) + ")")
+
+    segments = ([(f"city {r['city']}", r["rmse"]) for _, r in by_city.iterrows()]
+                + [(f"{r['band']} distance", r["rmse"]) for _, r in by_band.iterrows()]
+                + [("missing distance", missing_row["rmse"])])
+    worst = max(segments, key=lambda item: item[1])
+    print(f"Least reliable segment: {worst[0]} (RMSE {worst[1]:.2f} minutes)")
+
+    return {"by_city": by_city, "by_band": by_band, "missing": missing_row, "worst": worst}
+
+
+# ------------------------------------------------------------
+# Task 8 - save the final pipeline
+# ------------------------------------------------------------
+
+MODEL_PATH = PROJECT_ROOT / "models" / "eta_pipeline.joblib"
+MAX_MODEL_MB = 25
+
+
+def task8_save_pipeline(t6: dict) -> dict:
+    """Save, fingerprint, reload and smoke-test the final pipeline."""
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(t6["final_pipe"], MODEL_PATH, compress=3)
+    size_mb = MODEL_PATH.stat().st_size / 1024 ** 2
+    sha = file_sha256(MODEL_PATH)
+
+    # Reload from disk and predict five raw rows read fresh from data/test.csv.
+    loaded = joblib.load(MODEL_PATH)
+    five = pd.read_csv(TEST_PATH).head(5)
+    reloaded_pred = loaded.predict(five)
+    same = np.allclose(reloaded_pred, t6["final_pipe"].predict(five))
+
+    print("\n=== Task 8: saved pipeline ===")
+    print("File   : models/eta_pipeline.joblib")
+    print(f"Size   : {size_mb:.4f} MB (limit {MAX_MODEL_MB} MB) -> "
+          + ("OK" if size_mb < MAX_MODEL_MB else "TOO LARGE"))
+    print(f"SHA-256: {sha}")
+    print("Reloaded pipeline, predictions for the first 5 rows of data/test.csv:")
+    for order_id, actual, pred in zip(five["order_id"], five[TARGET], reloaded_pred):
+        print(f"  {order_id}: predicted {pred:6.2f} min | actual {actual:5.1f} min")
+    print(f"Reloaded predictions identical to the in-memory model: {same}")
+    print("Security: a joblib file can run code when loaded. Never load a model file "
+          "from an untrusted source.")
+    assert size_mb < MAX_MODEL_MB and same
+
+    return {"size_mb": size_mb, "sha256": sha}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -470,7 +566,9 @@ def main() -> None:
     t3 = task3_linear_and_knn(train, features["freq_counts"])
     t4 = task4_regularisation(train, features["freq_counts"])
     t5 = task5_tree_ensembles(train, features["freq_counts"])
-    task6_tuning_and_log(train, test, freq_counts, t1,t3, t4, t5)
+    t6 = task6_tuning_and_log(train, test, freq_counts, t1,t3, t4, t5)
+    task7_error_analysis(test, t6)
+    task8_save_pipeline(t6)
 
 if __name__ == "__main__":
     main()

@@ -2,3 +2,4 @@
 # so file fingerprints (SHA-256 of data/train.csv) match on Windows, macOS and Linux.
 *.csv  text eol=lf
 *.json text eol=lf
+*.joblib binary

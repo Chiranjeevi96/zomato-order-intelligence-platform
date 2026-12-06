@@ -196,3 +196,44 @@ Result: the final test RMSE is 5.5793 minutes against a baseline of 14.7496 minu
 Lasso was chosen because it had the lowest mean CV RMSE. R08 is the same model as R04, because ElasticNet with `l1_ratio=1.0` is exactly Lasso, so the grid search confirmed the task 4 result independently. Tuned XGBoost (best 5.5134) still did not beat Lasso, and its best settings all used shallow trees of depth 2 to 3, the closest a tree model gets to adding up separate effects. The test RMSE (5.58) is a little higher than the CV RMSE (5.41), which is normal for new data; the gap is small, so the model generalises well. In business terms, the estimate is typically off by about 4 minutes (MAE 4.15).
 
 Reproducibility note: XGBoost row subsampling (`subsample`) was left out of the search because its random draws come from the C++ library and differ between Windows and Linux. Without it, the experiment log is identical on both systems (checked with SHA-256).
+
+
+## 7. Residual and segment analysis (test set)
+
+Residual = actual minus predicted. Analysis of the final model only; nothing is chosen from these numbers.
+
+Overall: residual mean +0.0076 minutes, residual SD 5.5805 minutes over 2,392 test orders.
+
+| City | Orders | RMSE | Residual mean | Residual SD | Missing distance |
+| --- | --- | --- | --- | --- | --- |
+| Pune | 473 | 6.2569 | -0.2906 | 6.2568 | 26 |
+| Delhi | 450 | 5.4783 | 0.1641 | 5.4819 | 9 |
+| Hyderabad | 426 | 5.4317 | -0.0634 | 5.4378 | 14 |
+| Mumbai | 525 | 5.4212 | 0.1919 | 5.4230 | 17 |
+| Bengaluru | 518 | 5.2797 | 0.0156 | 5.2847 | 25 |
+
+| Distance band | Orders | RMSE | Residual mean | Residual SD |
+| --- | --- | --- | --- | --- |
+| short (< 2 km) | 535 | 4.1934 | 0.1266 | 4.1954 |
+| medium (2 to < 5 km) | 1076 | 4.7738 | -0.0937 | 4.7751 |
+| long (>= 5 km) | 690 | 5.6811 | -0.1264 | 5.6838 |
+
+Missing distance (no band): 91 orders, RMSE 14.1658, residual SD 14.1618.
+
+The model is unbiased overall: the average residual is almost zero, so it does not lean towards early or late estimates. In business terms, the estimate is typically off by about 5.6 minutes (RMSE), and half of all orders are within 3.3 minutes. The error spread widens with distance (residual SD 4.20, 4.78 and 5.68 for short, medium and long), because longer trips have more chances for traffic and weather delays.
+
+The least reliable segment is orders with a missing distance: their RMSE of 14.17 minutes is almost as bad as the baseline (14.75), because distance is the model's most important input and the median value used in its place says nothing about the real trip. For these orders the app should show a wider time window or work out the distance from the addresses before predicting. Pune is the least reliable city (RMSE 6.26); it also has the most missing distances (26), which explains part of the gap.
+
+## 8. Saved pipeline
+
+| Item | Value |
+| --- | --- |
+| File | `models/eta_pipeline.joblib` (saved with `joblib.dump(..., compress=3)`) |
+| Contents | Full pipeline: `build_features`, imputation, scaling, one-hot encoding, Lasso (alpha 0.01) |
+| Size | 0.0033 MB (limit 25 MB) |
+| SHA-256 | `1b2d361d1250ab674138ab34ea8943da4df44016ea550838bd33bc5f69296aba` |
+| Check | Reloaded from disk; predictions for the first 5 rows of `data/test.csv` identical to the in-memory model |
+
+The SHA-256 refers to the committed file. Saving the same model on another operating system can give a different hash, because the compression library differs, while the predictions stay the same.
+
+Security: a joblib file can run code when it is loaded. Model files must never be loaded from an untrusted source.
