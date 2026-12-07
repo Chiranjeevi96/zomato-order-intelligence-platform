@@ -13,10 +13,15 @@ import sys
 
 import numpy as np
 import pandas as pd
+from imblearn.over_sampling import SMOTE
+from imblearn.pipeline import Pipeline as ImbPipeline
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, average_precision_score, roc_auc_score, 
                              confusion_matrix, f1_score, precision_score, recall_score)
+from sklearn.model_selection import StratifiedKFold, cross_validate
 from sklearn.pipeline import Pipeline
+from xgboost import XGBClassifier
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -202,6 +207,72 @@ def task11_logistic(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict) 
     return {"default": default_metrics, "weighted": weighted_metrics}
 
 # ------------------------------------------------------------
+# Task 12 - five approaches, stratified 5-fold CV, resampling inside the folds
+# ------------------------------------------------------------
+
+CV_SCORING = {"precision": "precision", "recall": "recall", "f1": "f1",
+              "pr_auc": "average_precision", "roc_auc": "roc_auc"}
+
+
+def make_candidates(freq_counts: dict, y_train: pd.Series) -> dict:
+    """The five approaches the brief compares, each a full pipeline from raw orders."""
+    neg_pos_ratio = float((y_train == 0).sum() / (y_train == 1).sum())
+    return {
+        "(a) logistic, default": make_logistic(freq_counts),
+        "(b) logistic, class weights": make_logistic(freq_counts, class_weight="balanced"),
+        # SMOTE sits INSIDE the pipeline, so cross_validate applies it to each
+        # training fold only; validation folds (and later the test set) are never oversampled.
+        # imblearn does not accept a nested Pipeline, so the preprocessor's two steps
+        # (build_features, columns) are unpacked into it.
+        "(c) logistic + SMOTE": ImbPipeline(
+            make_preprocessor(freq_counts, linear=True).steps
+            + [("smote", SMOTE(random_state=SEED)),
+               ("model", LogisticRegression(max_iter=1000))]),
+        "(d) random forest, class weights": Pipeline([
+            ("prep", make_preprocessor(freq_counts, linear=False)),
+            ("model", RandomForestClassifier(n_estimators=300, min_samples_leaf=5,
+                                             class_weight="balanced", n_jobs=-1, random_state=SEED)),
+        ]),
+        "(e) XGBoost, scale_pos_weight": Pipeline([
+            ("prep", make_preprocessor(freq_counts, linear=False)),
+            ("model", XGBClassifier(n_estimators=300, learning_rate=0.05, max_depth=4,
+                                    scale_pos_weight=neg_pos_ratio, eval_metric="logloss",
+                                    random_state=SEED)),
+        ]),
+    }
+
+
+def task12_compare_approaches(train: pd.DataFrame, freq_counts: dict) -> dict:
+    """Stratified 5-fold CV with identical folds; choose by mean CV PR-AUC."""
+    y_train = train[TARGET]
+    folds = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
+    candidates = make_candidates(freq_counts, y_train)
+
+    rows = []
+    for name, pipe in candidates.items():
+        scores = cross_validate(pipe, train, y_train, cv=folds, scoring=CV_SCORING)
+        rows.append({"approach": name,
+                     **{metric: scores[f"test_{metric}"].mean() for metric in CV_SCORING},
+                     "pr_auc_sd": scores["test_pr_auc"].std()})
+    table = pd.DataFrame(rows)
+
+    ranked = table.sort_values("pr_auc", ascending=False).reset_index(drop=True)
+    best, second = ranked.iloc[0], ranked.iloc[1]
+    gap = best["pr_auc"] - second["pr_auc"]
+
+    print("\n=== Task 12: five approaches, stratified 5-fold CV (shuffle=True, random_state=42) ===")
+    print(f"scale_pos_weight for XGBoost = negatives / positives in training = "
+          f"{(y_train == 0).sum()} / {(y_train == 1).sum()} = {(y_train == 0).sum() / (y_train == 1).sum():.4f}")
+    print("Mean CV metrics (precision, recall and F1 at threshold 0.5):")
+    print(table.round(4).to_string(index=False))
+    print(f"\nBest by mean CV PR-AUC: {best['approach']} ({best['pr_auc']:.4f})")
+    print(f"Runner-up: {second['approach']} ({second['pr_auc']:.4f}); gap {gap:.4f} "
+          f"vs best fold SD {best['pr_auc_sd']:.4f} -> "
+          + ("NEAR-TIE (criterion still applied)" if gap < best["pr_auc_sd"] else "clear winner"))
+
+    return {"table": table, "best_name": best["approach"], "candidates": candidates, "folds": folds}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -212,6 +283,7 @@ def main() -> None:
     freq_counts = train["restaurant_id"].value_counts().to_dict()
     task10_leakage_audit(train, test, freq_counts)
     task11_logistic(train, test, freq_counts)
+    task12_compare_approaches(train, freq_counts)
 
 if __name__ == "__main__":
     main()

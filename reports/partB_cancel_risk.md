@@ -94,3 +94,27 @@ so a cancellation counts about 7.6 times as much during training.
 The default model is too cautious: it flags only 21 orders and catches 13 of 157 cancellations (recall 8%). Its flags are usually right (precision 62%), but the 144 missed cancellations each cost a wasted rider dispatch. With balanced class weights, the model catches 115 of 157 (recall 73%) but flags 696 orders, so most confirmation calls are unnecessary (precision 17%). Because a missed cancellation costs eight times more than a call (INR 120 against INR 15), catching more is usually worth the extra calls; task 14 chooses the threshold by cost.
 
 The PR-AUC is almost the same for both models (0.326 and 0.322): class weights mostly move the probabilities up, they do not make the model better at ranking risky orders. Both are about five times the no-skill value of 0.066, so the model has real signal.
+
+## 4. Five approaches compared with cross-validation
+
+Stratified 5-fold CV on the training set (`shuffle=True`, `random_state=42`); the same fold object is
+used for all five approaches, so every approach sees identical folds. Precision, recall and F1 are at
+threshold 0.5. XGBoost `scale_pos_weight` = negatives / positives in training = 8942 / 626 = 14.2843.
+
+SMOTE is a step inside an imbalanced-learn pipeline (build_features, columns, SMOTE, logistic regression),
+so `cross_validate` refits it on each training fold only; validation folds and the test set are never
+oversampled.
+
+| Approach | Precision | Recall | F1 | PR-AUC | ROC-AUC | PR-AUC fold SD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| (a) Logistic, default | 0.5193 | 0.0559 | 0.1004 | **0.2595** | 0.7789 | 0.0330 |
+| (b) Logistic, class weights | 0.1531 | 0.6854 | 0.2502 | 0.2514 | 0.7770 | 0.0320 |
+| (c) Logistic + SMOTE | 0.1511 | 0.6806 | 0.2472 | 0.2509 | 0.7742 | 0.0319 |
+| (d) Random forest, class weights | 0.2454 | 0.4154 | 0.3077 | 0.2572 | 0.7712 | 0.0337 |
+| (e) XGBoost, `scale_pos_weight` | 0.1856 | 0.5416 | 0.2760 | 0.2384 | 0.7610 | 0.0250 |
+
+Chosen approach (highest mean CV PR-AUC): (a) default logistic regression, 0.2595.
+
+Near-tie: the runner-up, (d) random forest with class weights, scores 0.2572, only 0.0024 lower, while the fold-to-fold SD of the best approach is 0.0330. The difference is far smaller than the normal variation between folds, so the top approaches are statistically indistinguishable. The stated criterion is still applied and (a) is chosen; nothing is re-picked after seeing the results.
+
+Class weights and SMOTE raise recall at threshold 0.5 (from 6% to about 68%) but do not improve PR-AUC: they mostly move the predicted probabilities up rather than ranking risky orders better. SMOTE gave the same result as simple class weights (0.2509 against 0.2514), so synthetic orders added nothing here. The operating point is set by the business-cost threshold in task 14 instead.
