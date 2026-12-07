@@ -14,7 +14,8 @@ import sys
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, average_precision_score, roc_auc_score
+from sklearn.metrics import (accuracy_score, average_precision_score, roc_auc_score, 
+                             confusion_matrix, f1_score, precision_score, recall_score)
 from sklearn.pipeline import Pipeline
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -131,6 +132,76 @@ def task10_leakage_audit(train: pd.DataFrame, test: pd.DataFrame, freq_counts: d
     return {"leaky_auc": leaky_auc, "clean_auc": clean_auc}
 
 # ------------------------------------------------------------
+# Task 11 - logistic regression, by-hand metric check, class weights
+# ------------------------------------------------------------
+
+def make_logistic(freq_counts: dict, class_weight=None) -> Pipeline:
+    """Leakage-free preprocessing (drop='first') + logistic regression."""
+    return Pipeline([
+        ("prep", make_preprocessor(freq_counts, linear=True)),
+        ("model", LogisticRegression(max_iter=1000, class_weight=class_weight)),
+    ])
+
+
+def report_at_threshold(name: str, y_true: pd.Series, proba: np.ndarray, threshold: float = 0.5) -> dict:
+    """Confusion matrix and metrics at one threshold, with a by-hand check against sklearn."""
+    y_pred = (proba >= threshold).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+
+    # By hand, straight from the four confusion-matrix cells.
+    precision_hand = tp / (tp + fp) if (tp + fp) else 0.0
+    recall_hand = tp / (tp + fn) if (tp + fn) else 0.0
+    f1_hand = (2 * precision_hand * recall_hand / (precision_hand + recall_hand)
+               if (precision_hand + recall_hand) else 0.0)
+
+    precision_lib = precision_score(y_true, y_pred, zero_division=0)
+    recall_lib = recall_score(y_true, y_pred, zero_division=0)
+    f1_lib = f1_score(y_true, y_pred, zero_division=0)
+    assert abs(precision_hand - precision_lib) < 1e-12, "precision mismatch"
+    assert abs(recall_hand - recall_lib) < 1e-12, "recall mismatch"
+    assert abs(f1_hand - f1_lib) < 1e-12, "F1 mismatch"
+
+    print(f"\n{name} (test set, threshold {threshold})")
+    print("  Confusion matrix      predicted 0  predicted 1")
+    print(f"    actual 0 (completed) {tn:11d}  {fp:11d}")
+    print(f"    actual 1 (cancelled) {fn:11d}  {tp:11d}")
+    print(f"  Precision = TP/(TP+FP) = {tp}/{tp + fp} = {precision_hand:.4f} | sklearn {precision_lib:.4f}")
+    print(f"  Recall    = TP/(TP+FN) = {tp}/{tp + fn} = {recall_hand:.4f} | sklearn {recall_lib:.4f}")
+    print(f"  F1        = 2PR/(P+R)            = {f1_hand:.4f} | sklearn {f1_lib:.4f}")
+    print("  By-hand precision, recall and F1 equal the library values: assertions passed")
+    print(f"  PR-AUC {average_precision_score(y_true, proba):.4f} | ROC-AUC {roc_auc_score(y_true, proba):.4f}")
+
+    return {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp),
+            "precision": precision_hand, "recall": recall_hand, "f1": f1_hand}
+
+
+def task11_logistic(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict) -> dict:
+    """Default logistic regression, then class weights inversely proportional to class frequency."""
+    y_train, y_test = train[TARGET], test[TARGET]
+
+    default = make_logistic(freq_counts).fit(train, y_train)
+    default_proba = default.predict_proba(test)[:, 1]
+
+    print("\n=== Task 11: logistic regression ===")
+    print("Five test orders (default model, threshold 0.5):")
+    five = test.head(5)
+    for order_id, actual, proba in zip(five["order_id"], five[TARGET], default_proba[:5]):
+        print(f"  {order_id}: P(cancel) = {proba:.4f} -> predicted class {int(proba >= 0.5)} | actual {actual}")
+
+    default_metrics = report_at_threshold("Default logistic regression", y_test, default_proba)
+
+    # class_weight='balanced' gives each class the weight n_samples / (2 * class_count),
+    # so a cancellation counts about 7.6 times as much as a completed order.
+    weights = len(y_train) / (2 * np.bincount(y_train))
+    weighted = make_logistic(freq_counts, class_weight="balanced").fit(train, y_train)
+    weighted_proba = weighted.predict_proba(test)[:, 1]
+    print(f"\nClass weights (balanced): completed {weights[0]:.4f}, cancelled {weights[1]:.4f}")
+    weighted_metrics = report_at_threshold("Logistic regression, class_weight='balanced'",
+                                           y_test, weighted_proba)
+
+    return {"default": default_metrics, "weighted": weighted_metrics}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -140,6 +211,7 @@ def main() -> None:
     # Restaurant order counts from the training set, exactly as in Stage 1.
     freq_counts = train["restaurant_id"].value_counts().to_dict()
     task10_leakage_audit(train, test, freq_counts)
+    task11_logistic(train, test, freq_counts)
 
 if __name__ == "__main__":
     main()

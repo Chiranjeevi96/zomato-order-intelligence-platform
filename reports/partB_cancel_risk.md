@@ -63,3 +63,34 @@ The near-perfect 0.9978 is fake. Every cancelled order in the training data has 
 | `customer_id` | No | Identifier; the model would memorise customers |
 | `restaurant_id` | No (raw) | Replaced by `restaurant_freq` |
 | `order_ts` | No (raw) | Replaced by `hour_sin`, `hour_cos` and `is_peak` |
+
+## 3. Logistic regression
+
+Leakage-free features, `drop='first'` one-hot encoding, `LogisticRegression(max_iter=1000)`.
+All figures are on the test set at threshold 0.5 (reporting figures; nothing is chosen from them).
+
+Five test orders (default model):
+
+| order_id | P(cancel) | Predicted class | Actual |
+| --- | ---: | ---: | ---: |
+| 100376 | 0.0212 | 0 | 0 |
+| 105045 | 0.2220 | 0 | 0 |
+| 105272 | 0.0098 | 0 | 0 |
+| 104708 | 0.0080 | 0 | 0 |
+| 101619 | 0.5470 | 1 | 1 |
+
+| Model | TN | FP | FN | TP | Precision | Recall | F1 | PR-AUC | ROC-AUC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | 2227 | 8 | 144 | 13 | 0.6190 | 0.0828 | 0.1461 | 0.3260 | 0.8068 |
+| `class_weight='balanced'` | 1654 | 581 | 42 | 115 | 0.1652 | 0.7325 | 0.2696 | 0.3216 | 0.8091 |
+
+Precision, recall and F1 were also computed by hand from the confusion-matrix cells
+(precision = TP / (TP + FP), recall = TP / (TP + FN), F1 = 2PR / (P + R)); `assert` checks in the
+script confirm they equal the scikit-learn values for both models.
+
+Balanced class weights: completed orders 0.5350, cancelled orders 7.6422 (n_samples / (2 x class count)),
+so a cancellation counts about 7.6 times as much during training.
+
+The default model is too cautious: it flags only 21 orders and catches 13 of 157 cancellations (recall 8%). Its flags are usually right (precision 62%), but the 144 missed cancellations each cost a wasted rider dispatch. With balanced class weights, the model catches 115 of 157 (recall 73%) but flags 696 orders, so most confirmation calls are unnecessary (precision 17%). Because a missed cancellation costs eight times more than a call (INR 120 against INR 15), catching more is usually worth the extra calls; task 14 chooses the threshold by cost.
+
+The PR-AUC is almost the same for both models (0.326 and 0.322): class weights mostly move the probabilities up, they do not make the model better at ranking risky orders. Both are about five times the no-skill value of 0.066, so the model has real signal.
