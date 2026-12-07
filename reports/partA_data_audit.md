@@ -5,7 +5,7 @@ _Environment: Python 3.12.10, numpy 2.5.5, pandas 3.1.2, scipy 1.18.1, scikit-le
 ## 1. Cleaning-step log (tasks 2 to 4)
 
 | Cleaning stage | Row count | Missing values | Matches the brief's reference run |
-|---|---:|---:|---|
+| --- | --- | --- | --- |
 | Raw dataset | 12400 | 1245 | yes |
 | After cleaning step 1 | 12000 | 1200 | yes |
 | After cleaning step 2 | 12000 | 1440 | yes |
@@ -35,7 +35,7 @@ Imputation values learned on train: distance_km = 3.56, prep_time_min = 18.2, ri
 
 Left joins on `restaurant_id` (indicator `_merge_restaurant`) then `customer_id` (indicator `_merge_customer`); customer `city` was dropped before merging to avoid a column clash. No row is `left_only` in either indicator.
 
-**(a) Mean delivery time, order count and cancellation rate by city and weather**
+### (a) Mean delivery time, order count and cancellation rate by city and weather
 
 | city | weather | mean_delivery_time_min | order_count | cancellation_rate_pct |
 | --- | --- | --- | --- | --- |
@@ -55,7 +55,7 @@ Left joins on `restaurant_id` (indicator `_merge_restaurant`) then `customer_id`
 | Pune | heavy_rain | 67.6938 | 162 | 16.0494 |
 | Pune | rain | 57.2152 | 428 | 5.6075 |
 
-**(b) Percentage of orders with delivery_time_min above 60, by city**
+### (b) Percentage of orders with delivery_time_min above 60, by city
 
 | city | pct_orders_over_60_min |
 | --- | --- |
@@ -69,7 +69,7 @@ Left joins on `restaurant_id` (indicator `_merge_restaurant`) then `customer_id`
 
 Maximum absolute difference NumPy vs pandas: per-city percentage = 0.00e+00; 5x3 matrix = 1.07e-13 (both below 1e-06).
 
-**(a) Percentage of orders over 60 minutes, by city (NumPy)**
+### (a) Percentage of orders over 60 minutes, by city (NumPy)
 
 | city | pct_orders_over_60_min |
 | --- | --- |
@@ -79,7 +79,7 @@ Maximum absolute difference NumPy vs pandas: per-city percentage = 0.00e+00; 5x3
 | Mumbai | 30.1085 |
 | Pune | 30.0204 |
 
-**(b) 5x3 mean delivery time, rows = city and columns = weather (NumPy)**
+### (b) 5x3 mean delivery time, rows = city and columns = weather (NumPy)
 
 | city | clear | heavy_rain | rain |
 | --- | --- | --- | --- |
@@ -98,9 +98,9 @@ Maximum absolute difference NumPy vs pandas: per-city percentage = 0.00e+00; 5x3
 | delivery_time_min | 0.7173 | -0.0730 |
 | order_value_inr | 10.5778 | 0.6741 |
 
-> **Interpretation: skewness:** order_value_inr is much more skewed (10.58) than delivery_time_min (0.72). Most orders are around Rs 712, but a few very large orders (up to about Rs 39,900) create a long tail on the right. The log transform shrinks these large values, so the skewness drops to 0.67. delivery_time_min is only slightly skewed, so the log changes little (0.72 to -0.07) and is not really needed. 
+> **Interpretation: skewness:** order_value_inr is much more skewed (10.58) than delivery_time_min (0.72). Most orders are around Rs 712, but a few very large orders (up to about Rs 39,900) create a long tail on the right. The log transform shrinks these large values, so the skewness drops to 0.67. delivery_time_min is only slightly skewed, so the log changes little (0.72 to -0.07) and is not really needed.
 
-**Top three features correlated with delivery_time_min (Pearson r)**
+### Top three features correlated with delivery_time_min (Pearson r)
 
 Candidate features: every numeric column except the IDs, the target, the outcome columns (`cancelled`, `refund_issued`) and the derived `is_value_outlier` flag.
 

@@ -197,7 +197,6 @@ Lasso was chosen because it had the lowest mean CV RMSE. R08 is the same model a
 
 Reproducibility note: XGBoost row subsampling (`subsample`) was left out of the search because its random draws come from the C++ library and differ between Windows and Linux. Without it, the experiment log is identical on both systems (checked with SHA-256).
 
-
 ## 7. Residual and segment analysis (test set)
 
 Residual = actual minus predicted. Analysis of the final model only; nothing is chosen from these numbers.
