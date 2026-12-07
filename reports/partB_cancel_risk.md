@@ -118,3 +118,72 @@ Chosen approach (highest mean CV PR-AUC): (a) default logistic regression, 0.259
 Near-tie: the runner-up, (d) random forest with class weights, scores 0.2572, only 0.0024 lower, while the fold-to-fold SD of the best approach is 0.0330. The difference is far smaller than the normal variation between folds, so the top approaches are statistically indistinguishable. The stated criterion is still applied and (a) is chosen; nothing is re-picked after seeing the results.
 
 Class weights and SMOTE raise recall at threshold 0.5 (from 6% to about 68%) but do not improve PR-AUC: they mostly move the predicted probabilities up rather than ranking risky orders better. SMOTE gave the same result as simple class weights (0.2509 against 0.2514), so synthetic orders added nothing here. The operating point is set by the business-cost threshold in task 14 instead.
+
+## 5. Interpretable tree and pruning
+
+Gini decision trees on the leakage-free features with full one-hot encoding. PR-AUC on the training
+set and on the test set (reporting figures).
+
+| Tree | Depth | Leaves | Train PR-AUC | Test PR-AUC | Train-test gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unbounded | 21 | 744 | 1.0000 | 0.0817 | 0.9183 |
+| Pruned (`max_depth=4`, `min_samples_leaf=25`) | 4 | 15 | 0.2136 | 0.2102 | 0.0034 |
+
+Pruning: the depth is fixed at 4 so the rules stay readable; `min_samples_leaf` was chosen by
+stratified 5-fold CV PR-AUC on the training set from {10, 25, 50, 100, 200}
+(CV PR-AUC 0.1691, 0.1796, 0.1771, 0.1671, 0.1677), so 25 was chosen.
+
+Root Gini by hand: 1 - (0.934574^2 + 0.065426^2) = 0.1222916096, equal to the library value
+`tree_.impurity[0]` = 0.1222916096; an `assert` in the script checks the difference is below 1e-9.
+
+The unbounded tree memorised the training data: a perfect training score of 1.0 but only 0.08 on the test set, barely above the no-skill 0.066. Pruning cut the train-test gap from 0.92 to 0.003, and the pruned tree also scores much better on the test set (0.21), so the simpler tree generalises better. It is still weaker than logistic regression (CV PR-AUC 0.18 against 0.26), but its rules can be read and explained.
+
+Pruned tree rules (numeric thresholds converted back to original units; training orders per leaf):
+
+```text
+|--- distance_km <= 8.27
+|   |--- payment_mode_cod <= 0.50
+|   |   |--- order_value_inr <= 1073.44
+|   |   |   |--- rider_load <= 2.50
+|   |   |   |   |--- orders [3617 completed, 61 cancelled] -> 2% cancelled, class: 0
+|   |   |   |--- rider_load > 2.50
+|   |   |   |   |--- orders [1564 completed, 82 cancelled] -> 5% cancelled, class: 0
+|   |   |--- order_value_inr > 1073.44
+|   |   |   |--- rider_load <= 3.50
+|   |   |   |   |--- orders [1423 completed, 92 cancelled] -> 6% cancelled, class: 0
+|   |   |   |--- rider_load > 3.50
+|   |   |   |   |--- orders [220 completed, 44 cancelled] -> 17% cancelled, class: 0
+|   |--- payment_mode_cod > 0.50
+|   |   |--- rider_load <= 4.50
+|   |   |   |--- order_value_inr <= 1150.09
+|   |   |   |   |--- orders [1181 completed, 102 cancelled] -> 8% cancelled, class: 0
+|   |   |   |--- order_value_inr > 1150.09
+|   |   |   |   |--- orders [232 completed, 64 cancelled] -> 22% cancelled, class: 0
+|   |   |--- rider_load > 4.50
+|   |   |   |--- order_value_inr <= 829.42
+|   |   |   |   |--- orders [38 completed, 15 cancelled] -> 28% cancelled, class: 0
+|   |   |   |--- order_value_inr > 829.42
+|   |   |   |   |--- orders [17 completed, 22 cancelled] -> 56% cancelled, class: 1
+|--- distance_km > 8.27
+|   |--- rider_load <= 2.50
+|   |   |--- payment_mode_cod <= 0.50
+|   |   |   |--- order_value_inr <= 1013.59
+|   |   |   |   |--- orders [285 completed, 22 cancelled] -> 7% cancelled, class: 0
+|   |   |   |--- order_value_inr > 1013.59
+|   |   |   |   |--- orders [104 completed, 23 cancelled] -> 18% cancelled, class: 0
+|   |   |--- payment_mode_cod > 0.50
+|   |   |   |--- order_value_inr <= 585.94
+|   |   |   |   |--- orders [41 completed, 6 cancelled] -> 13% cancelled, class: 0
+|   |   |   |--- order_value_inr > 585.94
+|   |   |   |   |--- orders [34 completed, 18 cancelled] -> 35% cancelled, class: 0
+|   |--- rider_load > 2.50
+|   |   |--- order_value_inr <= 290.46
+|   |   |   |--- orders [34 completed, 2 cancelled] -> 6% cancelled, class: 0
+|   |   |--- order_value_inr > 290.46
+|   |   |   |--- cuisine_Pizza <= 0.50
+|   |   |   |   |--- orders [133 completed, 54 cancelled] -> 29% cancelled, class: 0
+|   |   |   |--- cuisine_Pizza > 0.50
+|   |   |   |   |--- orders [19 completed, 19 cancelled] -> 50% cancelled, class: 0
+```
+
+Read as rules, cancellation risk rises with cash on delivery, a busy rider (high `rider_load`), a high order value and a long distance. The riskiest group is cash-on-delivery orders worth more than INR 830 with a rider load above 4.5: 56% of them were cancelled, against 6.5% overall. Most leaves are labelled class 0 because a leaf takes the majority class, and even a 35% risk group is mostly completed orders; this is why task 14 uses predicted probabilities with a business-cost threshold instead of these labels.

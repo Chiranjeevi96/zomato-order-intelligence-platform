@@ -10,6 +10,7 @@ final figures after every choice has been made.
 
 from pathlib import Path
 import sys
+import re
 
 import numpy as np
 import pandas as pd
@@ -19,8 +20,9 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, average_precision_score, roc_auc_score, 
                              confusion_matrix, f1_score, precision_score, recall_score)
-from sklearn.model_selection import StratifiedKFold, cross_validate
+from sklearn.model_selection import StratifiedKFold, cross_validate, GridSearchCV
 from sklearn.pipeline import Pipeline
+from sklearn.tree import DecisionTreeClassifier, export_text
 from xgboost import XGBClassifier
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +33,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 TRAIN_PATH = DATA_DIR / "train.csv"
 TEST_PATH = DATA_DIR / "test.csv"
 
-from src.features import make_preprocessor # noqa: E402
+from src.features import NUMERIC_FEATURES, make_preprocessor # noqa: E402
 
 SEED = 42
 TARGET = "cancelled"    # positive class: 1 = the order was cancelled
@@ -273,6 +275,97 @@ def task12_compare_approaches(train: pd.DataFrame, freq_counts: dict) -> dict:
     return {"table": table, "best_name": best["approach"], "candidates": candidates, "folds": folds}
 
 # ------------------------------------------------------------
+# Task 13 - interpretable tree, pruning and root Gini by hand
+# ------------------------------------------------------------
+def make_tree(freq_counts: dict, **tree_params) -> Pipeline:
+    """Full one-hot preprocessing (tree model) + Gini decision tree."""
+    return Pipeline([
+        ("prep", make_preprocessor(freq_counts, linear=False)),
+        ("model", DecisionTreeClassifier(criterion="gini", random_state=SEED, **tree_params)),
+    ])
+
+
+def readable_rules(pipe: Pipeline) -> str:
+    """Tree rules as text, with numeric thresholds converted back to original units.
+
+    The preprocessor standardises numeric features, so the tree's raw thresholds are
+    in standard deviations; threshold x SD + mean gives the value a person can read.
+    Dummy columns keep their 0.50 split (0 = no, 1 = yes).
+    """
+    columns = pipe.named_steps["prep"].named_steps["columns"]
+    names = [n.split("__", 1)[1] for n in columns.get_feature_names_out()]
+    scaler = columns.named_transformers_["num"].named_steps["scale"]
+    numeric = dict(zip(NUMERIC_FEATURES, zip(scaler.mean_, scaler.scale_)))
+    text = export_text(pipe.named_steps["model"], feature_names=names, max_depth=4,
+                       decimals=4, show_weights=True)
+
+    def unscale(match: re.Match) -> str:
+        name, sign, value = match.group(1), match.group(2), float(match.group(3))
+        if name in numeric:
+            mean, sd = numeric[name]
+            return f"{name} {sign} {value * sd + mean:.2f}"
+        return f"{name} {sign} {value:.2f}"
+
+    def leaf(match: re.Match) -> str:
+        completed, cancelled = int(float(match.group(1))), int(float(match.group(2)))
+        rate = cancelled / (completed + cancelled)
+        return f"orders [{completed} completed, {cancelled} cancelled] -> {rate:.0%} cancelled, class"
+
+    text = re.sub(r"weights: \[([\d.]+), ([\d.]+)\] class", leaf, text)
+    return re.sub(r"(\w+) (<=|>) +(-?\d+\.\d+)", unscale, text)
+
+
+def task13_decision_tree(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict, folds) -> dict:
+    """Unbounded tree vs pruned tree; root Gini checked by hand; pruned rules as text."""
+    y_train, y_test = train[TARGET], test[TARGET]
+
+    def pr_auc_pair(pipe: Pipeline) -> tuple[float, float]:
+        train_score = average_precision_score(y_train, pipe.predict_proba(train)[:, 1])
+        test_score = average_precision_score(y_test, pipe.predict_proba(test)[:, 1])
+        return train_score, test_score
+
+    unbounded = make_tree(freq_counts).fit(train, y_train)
+    unb_train, unb_test = pr_auc_pair(unbounded)
+    unb_tree = unbounded.named_steps["model"]
+
+    # Pruning: depth fixed at 4 so the rules stay readable; min_samples_leaf chosen
+    # by stratified 5-fold CV PR-AUC on the training set (never on test).
+    search = GridSearchCV(make_tree(freq_counts, max_depth=4),
+                          {"model__min_samples_leaf": [10, 25, 50, 100, 200]},
+                          cv=folds, scoring="average_precision")
+    search.fit(train, y_train)
+    pruned = search.best_estimator_
+    leaf = search.best_params_["model__min_samples_leaf"]
+    pr_train, pr_test = pr_auc_pair(pruned)
+    pr_tree = pruned.named_steps["model"]
+
+    # Root Gini by hand: 1 - sum of squared class proportions in the training labels.
+    proportions = y_train.value_counts(normalize=True).sort_index().to_numpy()
+    gini_hand = 1 - float(np.sum(proportions ** 2))
+    gini_library = float(pr_tree.tree_.impurity[0])
+    assert abs(gini_hand - gini_library) < 1e-9, "root Gini mismatch"
+
+    print("\n=== Task 13: decision tree, pruning and root Gini ===")
+    print(f"Unbounded tree : depth {unb_tree.get_depth()}, {unb_tree.get_n_leaves()} leaves | "
+          f"PR-AUC train {unb_train:.4f}, test {unb_test:.4f}, gap {unb_train - unb_test:.4f}")
+    print(f"Pruned tree    : max_depth 4, min_samples_leaf {leaf} (CV PR-AUC {search.best_score_:.4f}), "
+          f"{pr_tree.get_n_leaves()} leaves | PR-AUC train {pr_train:.4f}, test {pr_test:.4f}, "
+          f"gap {pr_train - pr_test:.4f}")
+    print(f"Train-test gap change: {unb_train - unb_test:.4f} -> {pr_train - pr_test:.4f}")
+    print("CV PR-AUC per min_samples_leaf: " + ", ".join(
+        f"{p['model__min_samples_leaf']}: {s:.4f}"
+        for p, s in zip(search.cv_results_["params"], search.cv_results_["mean_test_score"])))
+    print(f"\nRoot Gini by hand: 1 - ({proportions[0]:.6f}^2 + {proportions[1]:.6f}^2) = {gini_hand:.10f}")
+    print(f"Root Gini library: tree_.impurity[0]               = {gini_library:.10f}")
+    print("Difference below 1e-9: assertion passed")
+
+    rules = readable_rules(pruned)
+    print("\nPruned tree rules (original units; training orders per leaf):")
+    print(rules)
+
+    return {"unbounded": (unb_train, unb_test), "pruned": (pr_train, pr_test),
+            "leaf": leaf, "rules": rules, "gini": gini_hand}
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -283,7 +376,8 @@ def main() -> None:
     freq_counts = train["restaurant_id"].value_counts().to_dict()
     task10_leakage_audit(train, test, freq_counts)
     task11_logistic(train, test, freq_counts)
-    task12_compare_approaches(train, freq_counts)
+    t12 = task12_compare_approaches(train, freq_counts)
+    task13_decision_tree(train, test, freq_counts, t12["folds"])
 
 if __name__ == "__main__":
     main()
