@@ -13,7 +13,9 @@ import sys
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, average_precision_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, average_precision_score, roc_auc_score
+from sklearn.pipeline import Pipeline
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -22,6 +24,8 @@ if str(PROJECT_ROOT) not in sys.path:
 DATA_DIR = PROJECT_ROOT / "data"
 TRAIN_PATH = DATA_DIR / "train.csv"
 TEST_PATH = DATA_DIR / "test.csv"
+
+from src.features import make_preprocessor # noqa: E402
 
 SEED = 42
 TARGET = "cancelled"    # positive class: 1 = the order was cancelled
@@ -73,6 +77,58 @@ def task9_framing(train: pd.DataFrame, test: pd.DataFrame) -> dict:
     return {"dummy_accuracy": dummy_accuracy, "no_skill_pr_auc": no_skill_pr_auc,
             "positive_rate": positive_rate}
 
+# ------------------------------------------------------------
+# Task 10 - leakage audit with evidence
+# ------------------------------------------------------------
+
+LEAKY_COLUMNS = ("refund_issued", "delivery_time_min")
+
+# Stage 2 leakage register: orders.csv columns not used to predict cancellation, and why.
+LEAKAGE_REGISTER_CANCEL = {
+    "cancelled": "The target itself.",
+    "refund_issued": "Recorded after a cancellation or a problem; a refund almost always follows a cancellation.",
+    "delivery_time_min": "Only known after delivery; a cancelled order has no real delivery, so the value describes the outcome.",
+    "prep_time_min": ("Excluded (decision B, as Stage 1): actual kitchen time is only known after cooking; "
+                      "the restaurant's avg_prep_min is used instead."),
+    "rider_load": ("KEPT (decision B, as Stage 1): the risk score is computed when a rider is assigned, "
+                   "before dispatch, so the rider's load is known and a flagged order can still be confirmed."),
+    "order_id": "Identifier with no meaning.",
+    "customer_id": "Identifier; the model would memorise customers.",
+    "restaurant_id": "Raw id not used; replaced by restaurant_freq.",
+    "order_ts": "Raw timestamp not used; replaced by hour_sin, hour_cos and is_peak.",
+}
+
+
+def task10_leakage_audit(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict) -> dict:
+    """Train plain logistic regression WITH two leaky columns once, to show the fake success."""
+    y_train, y_test = train[TARGET], test[TARGET]
+
+    leaky = Pipeline([
+        ("prep", make_preprocessor(freq_counts, linear=True, extra_numeric=LEAKY_COLUMNS)),
+        ("model", LogisticRegression(max_iter=1000)),
+    ])
+    leaky.fit(train, y_train)
+    leaky_auc = roc_auc_score(y_test, leaky.predict_proba(test)[:, 1])
+
+    # The same model on the leakage-free feature set, for contrast (reporting figure only).
+    clean = Pipeline([
+        ("prep", make_preprocessor(freq_counts, linear=True)),
+        ("model", LogisticRegression(max_iter=1000)),
+    ])
+    clean.fit(train, y_train)
+    clean_auc = roc_auc_score(y_test, clean.predict_proba(test)[:, 1])
+
+    print("\n=== Task 10: leakage audit with evidence ===")
+    print(f"Logistic regression WITH {list(LEAKY_COLUMNS)}: test ROC-AUC {leaky_auc:.4f}  (reporting figure)")
+    print(f"Logistic regression, leakage-free features      : test ROC-AUC {clean_auc:.4f}  (reporting figure)")
+    print("Why the leaky score is fake, by class (training set):")
+    print(train.groupby(TARGET)[list(LEAKY_COLUMNS)].mean().round(3).to_string())
+    print("\nThe two columns are removed; every later task uses the leakage-free feature set.")
+    print("\nLeakage register (Stage 2):")
+    for column, reason in LEAKAGE_REGISTER_CANCEL.items():
+        print(f"  {column:18s} {reason}")
+
+    return {"leaky_auc": leaky_auc, "clean_auc": clean_auc}
 
 # ------------------------------------------------------------
 # Main
@@ -81,7 +137,9 @@ def task9_framing(train: pd.DataFrame, test: pd.DataFrame) -> dict:
 def main() -> None:
     train, test = load_split()
     task9_framing(train, test)
-
+    # Restaurant order counts from the training set, exactly as in Stage 1.
+    freq_counts = train["restaurant_id"].value_counts().to_dict()
+    task10_leakage_audit(train, test, freq_counts)
 
 if __name__ == "__main__":
     main()

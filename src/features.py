@@ -86,11 +86,13 @@ def build_features(df: pd.DataFrame, freq_counts: dict) -> pd.DataFrame:
     return out
 
 
-def make_preprocessor(freq_counts: dict, linear: bool) -> Pipeline:
+def make_preprocessor(freq_counts: dict, linear: bool, extra_numeric: tuple =()) -> Pipeline:
     """build_features, then impute / scale / one-hot. Fitted on training data only.
 
     linear=True drops the first dummy of each category (avoids the dummy trap
     for models with an intercept); tree models keep every dummy.
+    extra_numeric adds columns to the numeric list; it is used only for the 
+    Stage 2 leakage demonstration, never for a model that is kept.
     """
     numeric = Pipeline([
         ("impute", SimpleImputer(strategy="median")),
@@ -102,7 +104,8 @@ def make_preprocessor(freq_counts: dict, linear: bool) -> Pipeline:
                                  handle_unknown="ignore", sparse_output=False)),
     ])
     columns = ColumnTransformer(
-        [("num", numeric, NUMERIC_FEATURES), ("cat", categorical, CATEGORICAL_FEATURES)],
+        [("num", numeric, NUMERIC_FEATURES + list(extra_numeric)), 
+         ("cat", categorical, CATEGORICAL_FEATURES)],
         remainder="drop",
     )
     return Pipeline([
