@@ -265,3 +265,30 @@ For an operations manager:
 - Order 104546: the rider is free, the trip is short (2.5 km) and the order value is modest, so this order is very unlikely to be cancelled and needs no call.
 
 The same four drivers (rider load, cash on delivery, order value and distance) also appear in the pruned decision tree in section 5, so two different methods agree on what makes an order risky.
+
+## 8. Saved pipeline and summary
+
+| Item | Value |
+| --- | --- |
+| File | `models/cancel_pipeline.joblib` (saved with `joblib.dump(..., compress=3)`) |
+| Contents | (a) default logistic regression refitted on the full training set, with `build_features`, imputation, scaling and one-hot encoding; `build_features` is the first step (asserted in the script) |
+| Size | 0.0034 MB (limit 25 MB) |
+| SHA-256 | `9669d0f8461ce374cfa19dbf85d1c0303fcc62219031799ecb6d4e780fa54b19` |
+| Threshold file | `models/cancel_threshold.json`, threshold 0.10 chosen on training out-of-fold probabilities |
+| Check | Both files reloaded from disk; probabilities for the first 5 rows of `data/test.csv` identical to the in-memory model |
+
+First five test orders scored by the reloaded files:
+
+| order_id | P(cancel) | Decision at 0.10 | Actual |
+| --- | ---: | --- | ---: |
+| 100376 | 0.0212 | no call | 0 |
+| 105045 | 0.2220 | call | 0 |
+| 105272 | 0.0098 | no call | 0 |
+| 104708 | 0.0080 | no call | 0 |
+| 101619 | 0.5470 | call | 1 |
+
+The SHA-256 refers to the committed file; saving the same model on another operating system can give a different hash because the compression library differs, while the predictions stay the same.
+
+Security: a joblib file can run code when it is loaded. Model files must never be loaded from an untrusted source.
+
+Summary: cancellations are rare (6.5%), so accuracy is not used as a headline metric; the model is judged by PR-AUC against a no-skill value of 0.066. After removing two leaky columns, default logistic regression gave the best cross-validated PR-AUC (0.2595, a near-tie with random forest). With a threshold of 0.10 chosen by business cost on training data only, it catches 90 of 157 test cancellations and reduces the expected cost from INR 7,274 (threshold 0.5) to INR 5,468 per 1,000 orders.

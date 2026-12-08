@@ -14,6 +14,7 @@ import json
 import sys
 import re
 
+import joblib
 import numpy as np
 import pandas as pd
 import shap
@@ -515,6 +516,48 @@ def task15_shap(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict, t12:
     return {"model": name, "base": base, "global_top": global_top, "orders": explained}
 
 # ------------------------------------------------------------
+# Task 16 - save the cancellation pipeline
+# ------------------------------------------------------------
+
+PIPELINE_PATH = MODELS_DIR / "cancel_pipeline.joblib"
+MAX_MODEL_MB = 25
+
+
+def task16_save_pipeline(test: pd.DataFrame, t14: dict) -> dict:
+    """Save the chosen pipeline, check its first step, size and reload, and apply the saved threshold."""
+    pipe = t14["final"]   # the task 12 choice, refitted on the full training set in task 14
+    first_step = pipe.steps[0][1].steps[0][0]
+    assert first_step == "build_features", "build_features must be the first step"
+
+    joblib.dump(pipe, PIPELINE_PATH, compress=3)
+    size_mb = PIPELINE_PATH.stat().st_size / 1024 ** 2
+    sha = hashlib.sha256(PIPELINE_PATH.read_bytes()).hexdigest()
+
+    # Reload both saved files and score five raw test rows exactly as the API will.
+    loaded = joblib.load(PIPELINE_PATH)
+    threshold = json.loads(THRESHOLD_PATH.read_text(encoding="utf-8"))["threshold"]
+    five = pd.read_csv(TEST_PATH).head(5)
+    proba = loaded.predict_proba(five)[:, 1]
+    same = np.allclose(proba, pipe.predict_proba(five)[:, 1])
+
+    print("\n=== Task 16: saved cancellation pipeline ===")
+    print("File   : models/cancel_pipeline.joblib")
+    print(f"Steps  : {[name for name, _ in pipe.steps]}; first step inside 'prep': {first_step}")
+    print(f"Size   : {size_mb:.4f} MB (limit {MAX_MODEL_MB} MB) -> "
+          + ("OK" if size_mb < MAX_MODEL_MB else "TOO LARGE"))
+    print(f"SHA-256: {sha}")
+    print(f"Reloaded pipeline + models/cancel_threshold.json (threshold {threshold:.2f}), first 5 test rows:")
+    for order_id, actual, p in zip(five["order_id"], five[TARGET], proba):
+        print(f"  {order_id}: P(cancel) = {p:.4f} -> {'FLAG for call' if p >= threshold else 'no call':13s} "
+              f"| actual cancelled = {actual}")
+    print(f"Reloaded probabilities identical to the in-memory model: {same}")
+    print("Security: a joblib file can run code when loaded. Never load a model file "
+          "from an untrusted source.")
+    assert size_mb < MAX_MODEL_MB and same
+
+    return {"size_mb": size_mb, "sha256": sha}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -527,8 +570,9 @@ def main() -> None:
     task11_logistic(train, test, freq_counts)
     t12 = task12_compare_approaches(train, freq_counts)
     task13_decision_tree(train, test, freq_counts, t12["folds"])
-    task14_cost_threshold(train, test, t12)
+    t14 = task14_cost_threshold(train, test, t12)
     task15_shap(train, test, freq_counts, t12)
+    task16_save_pipeline(test, t14)
 
 if __name__ == "__main__":
     main()
