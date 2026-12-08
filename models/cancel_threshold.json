@@ -1,0 +1,9 @@
+{
+  "model": "(a) logistic, default",
+  "threshold": 0.1,
+  "selected_on": "training out-of-fold probabilities (stratified 5-fold, random_state=42)",
+  "cost_false_negative_inr": 120,
+  "cost_false_positive_inr": 15,
+  "training_oof_cost_per_1000": 5675.17,
+  "data_version": "00e17bb4d25310fac693d2bebc54a64cba72cacb88742595b17b18d3ea43919d"
+}

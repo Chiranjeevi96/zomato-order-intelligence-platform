@@ -187,3 +187,44 @@ Pruned tree rules (numeric thresholds converted back to original units; training
 ```
 
 Read as rules, cancellation risk rises with cash on delivery, a busy rider (high `rider_load`), a high order value and a long distance. The riskiest group is cash-on-delivery orders worth more than INR 830 with a rider load above 4.5: 56% of them were cancelled, against 6.5% overall. Most leaves are labelled class 0 because a leaf takes the majority class, and even a 35% risk group is mostly completed orders; this is why task 14 uses predicted probabilities with a business-cost threshold instead of these labels.
+
+## 6. Threshold chosen by business cost
+
+Model: (a) default logistic regression, the task 12 choice. Out-of-fold (OOF) probabilities for every
+training order come from the task 12 folds (stratified 5-fold, `random_state=42`), so each order is
+scored by a model that did not see it. Thresholds 0.05 to 0.95 in 0.01 steps (91 values).
+
+Expected cost per 1,000 orders = (120 x false negatives + 15 x false positives) / orders x 1,000.
+
+Training OOF sweep (every 0.05; FN and FP are counts over 9,568 training orders):
+
+| Threshold | Cost per 1,000 (INR) | FN | FP |
+| ---: | ---: | ---: | ---: |
+| 0.05 | 6843.12 | 144 | 3213 |
+| 0.10 | **5675.17** | 278 | 1396 |
+| 0.15 | 5850.75 | 375 | 732 |
+| 0.20 | 6197.22 | 441 | 425 |
+| 0.25 | 6440.22 | 484 | 236 |
+| 0.30 | 6706.73 | 517 | 142 |
+| 0.40 | 7191.16 | 565 | 67 |
+| 0.50 | 7468.65 | 591 | 36 |
+| 0.60 | 7732.02 | 615 | 12 |
+| 0.70 | 7807.27 | 622 | 4 |
+| 0.80 | 7815.11 | 623 | 1 |
+| 0.90 | 7851.17 | 626 | 0 |
+
+Around the minimum: 0.08 costs 5929.14, 0.09 costs 5772.37, 0.10 costs 5675.17, 0.11 costs 5730.04
+and 0.12 costs 5745.71. Chosen threshold: **0.10** (lowest training OOF cost), saved in
+`models/cancel_threshold.json` with the model name, the costs and the `data_version` of `train.csv`.
+
+Test set (the threshold is fixed before the test set is used):
+
+| Threshold | TN | FP | FN | TP | Precision | Recall | Cost per 1,000 (INR) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.10 (chosen) | 1899 | 336 | 67 | 90 | 0.2113 | 0.5732 | 5468.23 |
+| 0.50 (default) | 2227 | 8 | 144 | 13 | 0.6190 | 0.0828 | 7274.25 |
+| No model (never flag) | 2235 | 0 | 157 | 0 | - | 0.0000 | 7876.25 |
+
+The best threshold is 0.10, far below 0.5. A missed cancellation costs eight times more than a confirmation call (INR 120 against INR 15), so it pays to flag an order once its risk is above roughly 15 / (120 + 15), about 11%, and the sweep found the exact minimum close to that. On the test set the chosen threshold costs INR 5,468 per 1,000 orders against INR 7,274 at 0.5, a saving of INR 1,806 per 1,000 orders; with no model at all the cost would be INR 7,876.
+
+In practice, operations would call 426 of 2,392 orders (about 18%) and catch 90 of the 157 cancellations. About one call in five reaches an order that would really have been cancelled, which is still worth it at these costs.

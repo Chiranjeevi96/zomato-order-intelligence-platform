@@ -9,6 +9,8 @@ final figures after every choice has been made.
 """
 
 from pathlib import Path
+import hashlib
+import json
 import sys
 import re
 
@@ -20,7 +22,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, average_precision_score, roc_auc_score, 
                              confusion_matrix, f1_score, precision_score, recall_score)
-from sklearn.model_selection import StratifiedKFold, cross_validate, GridSearchCV
+from sklearn.model_selection import StratifiedKFold, cross_validate, GridSearchCV, cross_val_predict
 from sklearn.pipeline import Pipeline
 from sklearn.tree import DecisionTreeClassifier, export_text
 from xgboost import XGBClassifier
@@ -32,6 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
 DATA_DIR = PROJECT_ROOT / "data"
 TRAIN_PATH = DATA_DIR / "train.csv"
 TEST_PATH = DATA_DIR / "test.csv"
+MODELS_DIR = PROJECT_ROOT / "models"
 
 from src.features import NUMERIC_FEATURES, make_preprocessor # noqa: E402
 
@@ -365,6 +368,84 @@ def task13_decision_tree(train: pd.DataFrame, test: pd.DataFrame, freq_counts: d
 
     return {"unbounded": (unb_train, unb_test), "pruned": (pr_train, pr_test),
             "leaf": leaf, "rules": rules, "gini": gini_hand}
+
+# ------------------------------------------------------------
+# Task 14 - threshold chosen by business cost (training out-of-fold only)
+# ------------------------------------------------------------
+
+THRESHOLD_PATH = MODELS_DIR / "cancel_threshold.json"
+THRESHOLDS = np.round(np.arange(0.05, 0.951, 0.01), 2)   # 0.05, 0.06, ..., 0.95 (91 values)
+
+
+def cost_per_1000(y_true, proba, threshold: float) -> tuple[float, int, int]:
+    """Expected cost in INR per 1,000 orders, plus the FN and FP counts behind it."""
+    y_pred = (np.asarray(proba) >= threshold).astype(int)
+    y_true = np.asarray(y_true)
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())
+    return (COST_FN * fn + COST_FP * fp) / len(y_true) * 1000, fn, fp
+
+
+def task14_cost_threshold(train: pd.DataFrame, test: pd.DataFrame, t12: dict) -> dict:
+    """Sweep thresholds on training OOF probabilities, fix the cheapest, apply it to test once."""
+    y_train, y_test = train[TARGET], test[TARGET]
+    name = t12["best_name"]
+    pipe = t12["candidates"][name]
+
+    # Out-of-fold: each training order is scored by a model that did not see it.
+    oof = cross_val_predict(pipe, train, y_train, cv=t12["folds"], method="predict_proba")[:, 1]
+
+    sweep = pd.DataFrame([(t, *cost_per_1000(y_train, oof, t)) for t in THRESHOLDS],
+                         columns=["threshold", "cost_per_1000", "fn", "fp"])
+    best = sweep.loc[sweep["cost_per_1000"].idxmin()]
+    chosen = float(best["threshold"])
+
+    # Fit on the full training set; the test set is used once, at the fixed threshold and at 0.5.
+    final = pipe.fit(train, y_train)
+    test_proba = final.predict_proba(test)[:, 1]
+
+    print("\n=== Task 14: threshold by business cost ===")
+    print(f"Model: {name}; out-of-fold probabilities from the task 12 folds")
+    print(f"Cost = (INR {COST_FN} x FN + INR {COST_FP} x FP) / orders x 1,000; "
+          f"thresholds {THRESHOLDS[0]:.2f} to {THRESHOLDS[-1]:.2f} in 0.01 steps ({len(THRESHOLDS)} values)")
+    print("Training OOF sweep (every 0.05):")
+    shown = sweep[np.isclose((sweep["threshold"] * 100) % 5, 0)]
+    print(shown.round(2).to_string(index=False))
+    print(f"\nChosen threshold (lowest training OOF cost): {chosen:.2f} -> "
+          f"INR {best['cost_per_1000']:.2f} per 1,000 orders (FN {int(best['fn'])}, FP {int(best['fp'])})")
+    near = sweep[(sweep["threshold"] >= chosen - 0.03) & (sweep["threshold"] <= chosen + 0.03)]
+    print("Around the chosen threshold:")
+    print(near.round(2).to_string(index=False))
+
+    results = {}
+    for label, threshold in [("chosen", chosen), ("default 0.5", 0.5)]:
+        metrics = report_at_threshold(f"{label.capitalize()} threshold", y_test, test_proba, threshold)
+        cost, _, _ = cost_per_1000(y_test, test_proba, threshold)
+        print(f"  Cost: INR {cost:.2f} per 1,000 orders")
+        results[label] = {**metrics, "cost_per_1000": cost}
+
+    saving = results["default 0.5"]["cost_per_1000"] - results["chosen"]["cost_per_1000"]
+    no_model = COST_FN * int(y_test.sum()) / len(y_test) * 1000
+    print(f"\nTest cost per 1,000 orders: chosen {results['chosen']['cost_per_1000']:.2f} | "
+          f"0.5 {results['default 0.5']['cost_per_1000']:.2f} | no model, never flag {no_model:.2f}")
+    print(f"Saving of the chosen threshold vs 0.5: INR {saving:.2f} per 1,000 orders")
+
+    record = {
+        "model": name,
+        "threshold": chosen,
+        "selected_on": "training out-of-fold probabilities (stratified 5-fold, random_state=42)",
+        "cost_false_negative_inr": COST_FN,
+        "cost_false_positive_inr": COST_FP,
+        "training_oof_cost_per_1000": round(float(best["cost_per_1000"]), 2),
+        "data_version": hashlib.sha256(TRAIN_PATH.read_bytes()).hexdigest(),
+    }
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    THRESHOLD_PATH.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline='\n')
+    print(f"Saved models/cancel_threshold.json: threshold {chosen:.2f}")
+
+    return {"threshold": chosen, "sweep": sweep, "oof": oof, "final": final, "no_model": no_model,
+            "test_proba": test_proba, "results": results}
+
 # ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
@@ -378,6 +459,7 @@ def main() -> None:
     task11_logistic(train, test, freq_counts)
     t12 = task12_compare_approaches(train, freq_counts)
     task13_decision_tree(train, test, freq_counts, t12["folds"])
+    task14_cost_threshold(train, test, t12)
 
 if __name__ == "__main__":
     main()
