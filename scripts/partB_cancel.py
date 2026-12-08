@@ -16,6 +16,7 @@ import re
 
 import numpy as np
 import pandas as pd
+import shap
 from imblearn.over_sampling import SMOTE
 from imblearn.pipeline import Pipeline as ImbPipeline
 from sklearn.ensemble import RandomForestClassifier
@@ -36,7 +37,7 @@ TRAIN_PATH = DATA_DIR / "train.csv"
 TEST_PATH = DATA_DIR / "test.csv"
 MODELS_DIR = PROJECT_ROOT / "models"
 
-from src.features import NUMERIC_FEATURES, make_preprocessor # noqa: E402
+from src.features import NUMERIC_FEATURES, build_features, make_preprocessor # noqa: E402
 
 SEED = 42
 TARGET = "cancelled"    # positive class: 1 = the order was cancelled
@@ -447,6 +448,73 @@ def task14_cost_threshold(train: pd.DataFrame, test: pd.DataFrame, t12: dict) ->
             "test_proba": test_proba, "results": results}
 
 # ------------------------------------------------------------
+# Task 15 - SHAP explanations for the best tree-based candidate
+# ------------------------------------------------------------
+SHAP_SAMPLE = 500   # test orders used for the global ranking (keeps the run time short)
+
+def task15_shap(train: pd.DataFrame, test: pd.DataFrame, freq_counts: dict, t12: dict) -> dict:
+    """TreeExplainer on the best tree model: global top 5, three orders, additivity check."""
+    table = t12["table"]
+    trees = table[table["approach"].str.contains("random forest|XGBoost")]
+    name = trees.sort_values("pr_auc", ascending=False).iloc[0]["approach"]
+    pipe = t12["candidates"][name].fit(train, train[TARGET])
+    prep, model = pipe.named_steps["prep"], pipe.named_steps["model"]
+    names = [n.split("__", 1)[1] for n in prep.named_steps["columns"].get_feature_names_out()]
+
+    explainer = shap.TreeExplainer(model)
+    # Random forest: the raw output is the predicted probability of class 1.
+    # (For XGBoost it would be the log-odds margin: predict(X, output_margin=True).)
+    base = float(np.ravel(explainer.expected_value)[1])
+
+    # Global ranking: mean |SHAP| over a fixed random sample of test orders.
+    sample = test.sample(n=SHAP_SAMPLE, random_state=SEED)
+    sample_shap = explainer.shap_values(prep.transform(sample))[:, :, 1]
+    global_top = (pd.Series(np.abs(sample_shap).mean(axis=0), index=names)
+                  .sort_values(ascending=False).head(5))
+
+    # Three orders: highest predicted risk, nearest the median, lowest.
+    proba = pipe.predict_proba(test)[:, 1]
+    order_pos = {"highest risk": int(np.argmax(proba)),
+                 "median risk": int(np.argmin(np.abs(proba - np.median(proba)))),
+                 "lowest risk": int(np.argmin(proba))}
+
+    print("\n=== Task 15: SHAP explanations ===")
+    print(f"Model explained: {name} (best tree-based candidate by task 12 CV PR-AUC; "
+          f"the overall winner, logistic regression, is not a tree model)")
+    print(f"Base value (expected raw output, class 1 probability): {base:.4f}")
+    print(f"\nGlobal top 5 by mean |SHAP| over {SHAP_SAMPLE} random test orders:")
+    for rank, (feature, value) in enumerate(global_top.items(), start=1):
+        print(f"  {rank}. {feature:22s} {value:.4f}")
+
+    explained = {}
+    for label, pos in order_pos.items():
+        row = test.iloc[[pos]]
+        row_shap = explainer.shap_values(prep.transform(row))[0, :, 1]
+        raw_output = float(model.predict_proba(prep.transform(row))[0, 1])
+        total = base + float(row_shap.sum())
+        assert abs(total - raw_output) < 1e-4, f"SHAP additivity failed for {label}"
+
+        built = build_features(row, freq_counts).iloc[0]
+        dummies = prep.transform(row)[0]
+        contributions = pd.Series(row_shap, index=names)
+        top3 = contributions.reindex(contributions.abs().sort_values(ascending=False).index).head(3)
+
+        print(f"\n{label.capitalize()}: order {row['order_id'].iloc[0]} | actual cancelled = "
+              f"{int(row[TARGET].iloc[0])} | model output {raw_output:.4f}")
+        print(f"  base {base:.4f} + sum of SHAP {row_shap.sum():+.4f} = {total:.4f} "
+              f"(matches model output within 1e-4: assertion passed)")
+        for feature, value in top3.items():
+            # Show the order's real value: original units for numbers, 0/1 for dummies.
+            if feature in NUMERIC_FEATURES:
+                shown = built[feature]
+            else:
+                shown = int(dummies[names.index(feature)])
+            print(f"  {feature:22s} = {shown!s:>8} -> {value:+.4f}")
+        explained[label] = {"order_id": int(row["order_id"].iloc[0]), "output": raw_output, "top3": top3}
+
+    return {"model": name, "base": base, "global_top": global_top, "orders": explained}
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -460,6 +528,7 @@ def main() -> None:
     t12 = task12_compare_approaches(train, freq_counts)
     task13_decision_tree(train, test, freq_counts, t12["folds"])
     task14_cost_threshold(train, test, t12)
+    task15_shap(train, test, freq_counts, t12)
 
 if __name__ == "__main__":
     main()

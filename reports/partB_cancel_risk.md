@@ -228,3 +228,40 @@ Test set (the threshold is fixed before the test set is used):
 The best threshold is 0.10, far below 0.5. A missed cancellation costs eight times more than a confirmation call (INR 120 against INR 15), so it pays to flag an order once its risk is above roughly 15 / (120 + 15), about 11%, and the sweep found the exact minimum close to that. On the test set the chosen threshold costs INR 5,468 per 1,000 orders against INR 7,274 at 0.5, a saving of INR 1,806 per 1,000 orders; with no model at all the cost would be INR 7,876.
 
 In practice, operations would call 426 of 2,392 orders (about 18%) and catch 90 of the 157 cancellations. About one call in five reaches an order that would really have been cancelled, which is still worth it at these costs.
+
+## 7. Explanation with SHAP
+
+Model explained: (d) random forest with class weights, the best tree-based candidate in task 12
+(CV PR-AUC 0.2572 against 0.2384 for XGBoost). The overall winner, logistic regression, is not a tree
+model, so SHAP's tree explainer is applied to the best tree model instead. For a random forest the raw
+output is the predicted probability of class 1 (for XGBoost it would be the log-odds margin).
+
+Base value (average raw output): 0.4997. It is close to 0.5 because the forest was trained with balanced
+class weights, so its outputs are risk scores centred on 0.5 rather than true cancellation rates.
+
+Global top five features by mean absolute SHAP value (500 random test orders, `random_state=42`):
+
+| Rank | Feature | Mean \|SHAP\| |
+| ---: | --- | ---: |
+| 1 | `rider_load` | 0.0677 |
+| 2 | `payment_mode_cod` | 0.0656 |
+| 3 | `order_value_inr` | 0.0584 |
+| 4 | `distance_km` | 0.0568 |
+| 5 | `items` | 0.0289 |
+
+Three test orders (an `assert` in the script confirms base value + sum of SHAP values = model output
+within 1e-4 for each):
+
+| Order | Actual | Model output | Base + SHAP sum | Top three contributions |
+| --- | ---: | ---: | --- | --- |
+| 106784 (highest risk) | cancelled | 0.9098 | 0.4997 + 0.4100 | `payment_mode_cod` = 1: +0.0959; `distance_km` = 10.77: +0.0906; `rider_load` = 4: +0.0699 |
+| 102007 (median risk) | completed | 0.2104 | 0.4997 - 0.2894 | `payment_mode_cod` = 1: +0.0921; `order_value_inr` = 560: -0.0895; `items` = 3: -0.0512 |
+| 104546 (lowest risk) | completed | 0.0174 | 0.4997 - 0.4823 | `rider_load` = 1: -0.0859; `distance_km` = 2.47: -0.0667; `order_value_inr` = 661: -0.0602 |
+
+For an operations manager:
+
+- Order 106784: this order is high risk because it is cash on delivery, the trip is long (10.8 km) and the assigned rider is already busy, so a confirmation call before dispatch is worth it.
+- Order 102007: cash on delivery raises the risk, but the small order value (INR 560) and only three items bring it back down, so this order is only medium risk.
+- Order 104546: the rider is free, the trip is short (2.5 km) and the order value is modest, so this order is very unlikely to be cancelled and needs no call.
+
+The same four drivers (rider load, cash on delivery, order value and distance) also appear in the pruned decision tree in section 5, so two different methods agree on what makes an order risky.
