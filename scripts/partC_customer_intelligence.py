@@ -15,6 +15,7 @@ import pandas as pd
 from scipy.spatial.distance import pdist, squareform
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
+from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +24,15 @@ if str(PROJECT_ROOT) not in sys.path:
 
 DATA_DIR = PROJECT_ROOT / "data"
 CUSTOMERS_PATH = DATA_DIR / "customers.csv"
+TRAIN_IMPUTED_PATH = DATA_DIR / "train_imputed.csv"     # Part A: cleaned, median-imputed
+TEST_IMPUTED_PATH = DATA_DIR / "test_imputed.csv"
+ANOMALY_TRUTH_PATH = DATA_DIR / "anomaly_truth.csv"
 
 SEED = 42
 SEGMENT_FEATURES = ["monthly_orders", "avg_order_value_inr", "promo_share", "late_night_share"]
 K_RANGE = range(2, 8)          # K = 2 to 7
+ANOMALY_FEATURES = ["items", "order_value_inr", "distance_km", "prep_time_min", "rider_load"]
+CONTAMINATION_LEVELS = [0.005, 0.01, 0.02]
 
 
 # ------------------------------------------------------------
@@ -131,6 +137,102 @@ def task2_profiles_and_pca(customers: pd.DataFrame, t1: dict) -> dict:
 
     return {"profile": profile, "ratios": ratios, "needed_95": needed_95, "centroids_2d": centroids_2d}
 
+# ------------------------------------------------------------
+# Task 3 - anomaly detection, three methods
+# ------------------------------------------------------------
+
+def load_orders() -> pd.DataFrame:
+    """Cleaned orders from Part A, train and test together, missing numeric values already median-imputed."""
+    orders = pd.concat([pd.read_csv(TRAIN_IMPUTED_PATH), pd.read_csv(TEST_IMPUTED_PATH)], ignore_index=True)
+    assert orders[ANOMALY_FEATURES].isna().sum().sum() == 0, "anomaly features must have no missing values"
+    assert orders["order_id"].is_unique, "order_id must be unique across train and test"
+    return orders
+
+
+def score_flags(flags: pd.Series, is_anomaly: pd.Series) -> dict:
+    """Flagged count, true positives, precision, recall and F1 against the injected anomalies."""
+    flagged = int(flags.sum())
+    tp = int((flags & is_anomaly).sum())
+    precision = tp / flagged if flagged else 0.0
+    recall = tp / int(is_anomaly.sum())
+    f1 = 2 * precision * recall / (precision + recall) if tp else 0.0
+    return {"flagged": flagged, "true_positives": tp, "precision": precision, "recall": recall, "f1": f1}
+
+
+def iqr_fences(values: pd.Series) -> tuple[float, float]:
+    """Tukey fences: Q1 - 1.5 x IQR and Q3 + 1.5 x IQR."""
+    q1, q3 = values.quantile([0.25, 0.75])
+    return q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)
+
+
+def isolation_forest_flags(orders: pd.DataFrame, contamination: float) -> pd.Series:
+    """Isolation Forest on the five raw features (tree splits do not need scaling); -1 means anomaly."""
+    model = IsolationForest(contamination=contamination, random_state=SEED)
+    return pd.Series(model.fit_predict(orders[ANOMALY_FEATURES]) == -1, index=orders.index)
+
+
+def task3_anomalies(orders: pd.DataFrame) -> dict:
+    """z-score rule, IQR rule and Isolation Forest (contamination 0.01), scored against anomaly_truth.csv."""
+    truth_ids = pd.read_csv(ANOMALY_TRUTH_PATH)["order_id"]
+    is_anomaly = orders["order_id"].isin(truth_ids)
+    assert is_anomaly.sum() == len(truth_ids), "every injected anomaly must be in the cleaned orders"
+
+    value = orders["order_value_inr"]
+    z = (value - value.mean()) / value.std(ddof=0)
+    q1, q3 = value.quantile([0.25, 0.75])
+    low, high = iqr_fences(value)
+    flags = {
+        "z-score (|z| > 3) on order_value_inr": z.abs() > 3,
+        "IQR rule (1.5 x IQR) on order_value_inr": (value < low) | (value > high),
+        "Isolation Forest (contamination 0.01), 5 features": isolation_forest_flags(orders, 0.01),
+    }
+    table = pd.DataFrame([{"method": name, **score_flags(f, is_anomaly)} for name, f in flags.items()])
+
+    print("\n=== Task 3: anomaly detection, three methods ===")
+    print(f"Orders scored: {len(orders)} (train + test, median-imputed) | injected anomalies: {int(is_anomaly.sum())}")
+    print(f"z-score rule: mean {value.mean():.2f}, SD {value.std(ddof=0):.2f} -> flags above INR "
+          f"{value.mean() + 3 * value.std(ddof=0):.2f}")
+    print(f"IQR rule: Q1 {q1:.2f}, Q3 {q3:.2f} -> fences {low:.2f} and {high:.2f}")
+    print(table.to_string(index=False, formatters={
+        "precision": "{:.4f}".format, "recall": "{:.4f}".format, "f1": "{:.4f}".format}))
+
+    forest = flags["Isolation Forest (contamination 0.01), 5 features"]
+    print("Isolation Forest (0.01) misses, injected but not flagged:")
+    print(orders.loc[is_anomaly & ~forest, ["order_id"] + ANOMALY_FEATURES].to_string(index=False))
+    print("Isolation Forest (0.01) false alarms, flagged but not injected:")
+    print(orders.loc[forest & ~is_anomaly, ["order_id"] + ANOMALY_FEATURES].to_string(index=False))
+    return {"is_anomaly": is_anomaly, "table": table}
+
+
+# ------------------------------------------------------------
+# Task 4 - contamination sensitivity and limits of the z-score rule
+# ------------------------------------------------------------
+
+def task4_sensitivity(orders: pd.DataFrame, t3: dict) -> pd.DataFrame:
+    """Isolation Forest at three contamination levels, plus the evidence for the z-score failure conditions."""
+    is_anomaly = t3["is_anomaly"]
+    rows = [{"contamination": c, **score_flags(isolation_forest_flags(orders, c), is_anomaly)}
+            for c in CONTAMINATION_LEVELS]
+    table = pd.DataFrame(rows)
+
+    value = orders["order_value_inr"]
+    normal = value[~is_anomaly]
+    print("\n=== Task 4: Isolation Forest contamination sensitivity ===")
+    print(table.to_string(index=False, formatters={
+        "precision": "{:.4f}".format, "recall": "{:.4f}".format, "f1": "{:.4f}".format}))
+
+    print("\nz-score failure conditions on order_value_inr:")
+    print(f"  Skewness: {value.skew():.2f} with the anomalies, {normal.skew():.2f} without them")
+    print(f"  Mean: {value.mean():.2f} with, {normal.mean():.2f} without | "
+          f"SD: {value.std(ddof=0):.2f} with, {normal.std(ddof=0):.2f} without "
+          f"({value.std(ddof=0) / normal.std(ddof=0):.1f} times larger)")
+    print(f"  z = 3 cut-off: INR {value.mean() + 3 * value.std(ddof=0):.2f} with the anomalies, "
+          f"INR {normal.mean() + 3 * normal.std(ddof=0):.2f} without them")
+    print(f"  For comparison, IQR upper fence: INR {iqr_fences(value)[1]:.2f} with the anomalies, "
+          f"INR {iqr_fences(normal)[1]:.2f} without them")
+    print(f"  Smallest injected anomaly: INR {value[is_anomaly].min():.2f} | "
+          f"largest normal order: INR {normal.max():.2f}")
+    return table
 
 # ------------------------------------------------------------
 # Main
@@ -140,6 +242,9 @@ def main() -> None:
     customers = pd.read_csv(CUSTOMERS_PATH)
     t1 = task1_segmentation(customers)
     task2_profiles_and_pca(customers, t1)
+    orders = load_orders()
+    t3 = task3_anomalies(orders)
+    task4_sensitivity(orders, t3)
 
 
 if __name__ == "__main__":

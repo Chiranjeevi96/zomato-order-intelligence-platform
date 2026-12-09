@@ -65,3 +65,43 @@ The ratios sum to 1.000000 (the script asserts this within 1e-6). **Three compon
 PC1 gives all four features a positive weight, so it reads as overall engagement: the occasional low spenders sit on the negative side (-1.51) and the other two segments on the positive side. PC2 sets late-night share and order value against order frequency and promo use, which is exactly the axis that separates the late-night spenders (+2.23) from the promo-driven regulars (-1.27).
 
 **Limitation of PCA for these data.** PCA only finds straight-line combinations of the standardised features and ignores the segment labels, so each component mixes all four behaviours, has no single business meaning, and need not be the direction that best separates the segments. Two components keep 93.9% of the variance, below the 95% target, so any two-dimensional picture hides the remaining 6.1%, most of it the frequency-versus-promo contrast in PC3.
+
+## 3. Anomaly detection, three methods (task 3)
+
+The detectors run on the cleaned orders from Part A, train and test together (11,960 orders). Missing numeric values were already filled with the training median in `data/train_imputed.csv` and `data/test_imputed.csv`, and the script asserts that none remain. `data/anomaly_truth.csv` lists the 120 injected abnormal orders. It is used only to score the detectors, never to build them.
+
+- **z-score rule:** flag an order when its value is more than three standard deviations from the mean, |z| > 3 (population SD). Cut-off: mean 1019.23 + 3 x SD 2721.37 = INR 9,183.34.
+- **IQR rule:** flag values outside Q1 - 1.5 x IQR and Q3 + 1.5 x IQR. With Q1 = 405 and Q3 = 1064, the fences are INR -583.50 and INR 2,052.50, so only the upper fence can flag anything. The fences differ slightly from Part A's (-589 and 2,059) because here they are computed on train and test together, as the brief asks.
+- **Isolation Forest:** contamination 0.01, `random_state=42`, on `items`, `order_value_inr`, `distance_km`, `prep_time_min` and `rider_load`. The forest isolates each order with random splits, and abnormal orders need fewer splits. Splits compare one feature at a time, so the features are not scaled.
+
+| Method | Flagged | True positives | Precision | Recall | F1 |
+| --- | --- | --- | --- | --- | --- |
+| z-score, abs(z) > 3, on order value | 120 | 120 | 1.0000 | 1.0000 | 1.0000 |
+| IQR rule (1.5 x IQR) on order value | 156 | 120 | 0.7692 | 1.0000 | 0.8696 |
+| Isolation Forest (contamination 0.01), 5 features | 120 | 117 | 0.9750 | 0.9750 | 0.9750 |
+
+The forest's three misses are injected orders at the low end of the anomaly range (INR 14,651 to 15,471 with 26 to 31 items, ordinary distance and prep time). Its three false alarms are not large baskets at all: they are 15.5 to 18 km trips with 31.7 to 32 minutes of prep time. Neither value-only rule can see that kind of unusual order. The IQR rule's 36 false alarms are genuine orders between INR 2,052.50 and INR 2,738, the largest normal order.
+
+## 4. Contamination sensitivity and deployment choice (task 4)
+
+| Contamination | Flagged | True positives | Precision | Recall | F1 |
+| --- | --- | --- | --- | --- | --- |
+| 0.005 | 60 | 60 | 1.0000 | 0.5000 | 0.6667 |
+| 0.010 | 120 | 117 | 0.9750 | 0.9750 | 0.9750 |
+| 0.020 | 240 | 120 | 0.5000 | 1.0000 | 0.6667 |
+
+Contamination fixes how many orders the forest flags (0.5%, 1% or 2% of 11,960). The forest only does well when that matches the true anomaly rate, 120 / 11,960 = 1.0%: half the setting halves recall, and double the setting halves precision.
+
+Evidence for the z-score failure conditions on `order_value_inr`:
+
+| Measure | With the 120 anomalies | Without them |
+| --- | --- | --- |
+| Skewness | 10.46 | 0.59 |
+| Mean (INR) | 1019.23 | 758.64 |
+| Standard deviation (INR) | 2721.37 | 432.48 |
+| z = 3 cut-off (INR) | 9183.34 | 2056.08 |
+| IQR upper fence (INR) | 2052.50 | 2027.00 |
+
+The smallest injected anomaly is INR 14,264 and the largest normal order is INR 2,738.
+
+**Deployment.** I would deploy the IQR rule. It caught all 120 anomalies (recall 1.0000) with 36 false alarms, 0.3% of orders. Its fence barely moves when anomalies are present (INR 2,027 to 2,052), and it needs no setting tied to the unknown anomaly rate, whereas the forest's F1 falls from 0.9750 to 0.6667 at contamination 0.005 or 0.02. The z-score rule scored perfectly only because every injected basket (INR 14,264 and above) dwarfs any normal order. Its failure conditions are present: the anomalies raise skewness from 0.59 to 10.46 and inflate the standard deviation 6.3 times, lifting the cut-off from INR 2,056 to INR 9,183, so a suspicious INR 5,000 basket would be masked.
