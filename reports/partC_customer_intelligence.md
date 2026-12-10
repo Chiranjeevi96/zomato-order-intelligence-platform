@@ -105,3 +105,32 @@ Evidence for the z-score failure conditions on `order_value_inr`:
 The smallest injected anomaly is INR 14,264 and the largest normal order is INR 2,738.
 
 **Deployment.** I would deploy the IQR rule. It caught all 120 anomalies (recall 1.0000) with 36 false alarms, 0.3% of orders. Its fence barely moves when anomalies are present (INR 2,027 to 2,052), and it needs no setting tied to the unknown anomaly rate, whereas the forest's F1 falls from 0.9750 to 0.6667 at contamination 0.005 or 0.02. The z-score rule scored perfectly only because every injected basket (INR 14,264 and above) dwarfs any normal order. Its failure conditions are present: the anomalies raise skewness from 0.59 to 10.46 and inflate the standard deviation 6.3 times, lifting the cut-off from INR 2,056 to INR 9,183, so a suspicious INR 5,000 basket would be masked.
+
+## 5. Item-based collaborative filtering (task 5)
+
+`data/interactions.csv` holds 19,694 ratings (1 to 5) from 2,996 users on 80 restaurants. The user-restaurant matrix has 2,996 x 80 = 239,680 cells, so **sparsity = 1 - 19,694 / 239,680 = 0.9178**: 91.78% of the cells are empty, and a typical user has rated about 6 of the 80 restaurants. That is why the model borrows evidence from similar restaurants instead of relying on a user's own few ratings.
+
+The recommender is written from scratch with NumPy and pandas, following the brief's rules:
+
+1. Hold out 20% of the ratings at random (`train_test_split`, seed 42): 15,755 training and 3,939 test ratings.
+2. Build the user-restaurant matrix from the training ratings and mean-centre each user's ratings by that user's mean over their training ratings. A centred rating says "above or below this user's usual", so generous and strict raters become comparable.
+3. Compute the cosine similarity between every pair of mean-centred restaurant columns, with unrated entries counted as zero.
+4. Predict a user's rating for a restaurant from the restaurants that user rated in training with positive similarity to it, keeping at most the 10 most similar (ties by smaller `restaurant_id`): prediction = user mean + sum(similarity x centred rating) / sum(abs(similarity)).
+5. If no rated restaurant has positive similarity, predict the user's mean; if the user has no training ratings, predict the global training mean (2.9384).
+
+| Predictor | Test RMSE |
+| --- | --- |
+| Global training mean (2.9384 for every pair) | 1.1751 |
+| Item-based collaborative filtering | 1.0055 |
+
+Item-based filtering is 14.4% below the global-mean predictor, and the script asserts that it is lower. Of the 3,939 test predictions, 3,356 used neighbours, 573 fell back to the user's mean and 10 to the global mean.
+
+After the hold-out measurement, the model is refitted on all 19,694 ratings so the recommendations use every rating; the hold-out has already done its job of measuring. Candidates exclude every restaurant the user rated anywhere in `interactions.csv`. Predictions are rounded to six decimals, sorted from highest to lowest, with ties broken by the smaller `restaurant_id`.
+
+| User | Ratings | User mean | Top-5 restaurants (predicted rating) |
+| --- | --- | --- | --- |
+| 1 | 7 | 2.1429 | 71 (2.469076), 58 (2.343936), 56 (2.288605), 46 (2.282392), 6 (2.278685) |
+| 2 | 6 | 3.0000 | 42 (4.781524), 68 (4.723649), 10 (4.698831), 8 (4.680101), 59 (4.644614) |
+| 3 | 3 | 2.6667 | 1 (4.000000), 11 (4.000000), 12 (4.000000), 13 (4.000000), 14 (4.000000) |
+
+Users 1 and 2 match the brief's reference run exactly (the script asserts both lists). User 3 shows the ties the brief warns about. For these restaurants the only positively similar restaurant user 3 has rated is restaurant 28, rated 4. With a single neighbour the formula returns that neighbour's rating, mean + s x (4 - mean) / s = 4, so many restaurants tie at 4.000000 and the smaller IDs come first. The brief describes user 3 as having 8 ratings; in the generated data the user has 3, and the tie behaviour is the same.

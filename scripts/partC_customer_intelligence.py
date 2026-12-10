@@ -16,6 +16,7 @@ from scipy.spatial.distance import pdist, squareform
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
 from sklearn.ensemble import IsolationForest
+from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -27,12 +28,16 @@ CUSTOMERS_PATH = DATA_DIR / "customers.csv"
 TRAIN_IMPUTED_PATH = DATA_DIR / "train_imputed.csv"     # Part A: cleaned, median-imputed
 TEST_IMPUTED_PATH = DATA_DIR / "test_imputed.csv"
 ANOMALY_TRUTH_PATH = DATA_DIR / "anomaly_truth.csv"
+INTERACTIONS_PATH = DATA_DIR / "interactions.csv"
 
 SEED = 42
 SEGMENT_FEATURES = ["monthly_orders", "avg_order_value_inr", "promo_share", "late_night_share"]
 K_RANGE = range(2, 8)          # K = 2 to 7
 ANOMALY_FEATURES = ["items", "order_value_inr", "distance_km", "prep_time_min", "rider_load"]
 CONTAMINATION_LEVELS = [0.005, 0.01, 0.02]
+MAX_NEIGHBOURS = 10
+RECOMMEND_FOR_USERS = [1, 2, 3]
+REFERENCE_TOP5 = {1: [71, 58, 56, 46, 6], 2: [42, 68, 10, 8, 59]}   # reference run
 
 
 # ------------------------------------------------------------
@@ -235,6 +240,85 @@ def task4_sensitivity(orders: pd.DataFrame, t3: dict) -> pd.DataFrame:
     return table
 
 # ------------------------------------------------------------
+# Task 5 - item-based collaborative filtering, written from scratch
+# ------------------------------------------------------------
+
+def fit_item_cf(ratings: pd.DataFrame, users: list, items: list) -> dict:
+    """User means, mean-centred matrix and item-item cosine similarity from the given ratings only."""
+    matrix = ratings.pivot(index="user_id", columns="restaurant_id", values="rating").reindex(
+        index=users, columns=items)
+    user_mean = matrix.mean(axis=1)                               # mean over each user's own ratings
+    centred = matrix.sub(user_mean, axis=0).fillna(0.0).to_numpy()   # unrated entry counts as zero
+    norms = np.linalg.norm(centred, axis=0)
+    denominator = np.outer(norms, norms)
+    similarity = np.divide(centred.T @ centred, denominator,
+                           out=np.zeros_like(denominator), where=denominator > 0)
+    rated = {user: group.set_index("restaurant_id")["rating"] for user, group in ratings.groupby("user_id")}
+    return {"similarity": similarity, "item_pos": {item: k for k, item in enumerate(items)},
+            "user_mean": user_mean, "rated": rated, "global_mean": ratings["rating"].mean()}
+
+
+def predict_item_cf(model: dict, user: int, item: int) -> tuple[float, str]:
+    """Prediction for one user-restaurant pair, and which rule produced it."""
+    if user not in model["rated"]:
+        return model["global_mean"], "global mean"
+    mean, rated = model["user_mean"][user], model["rated"][user]
+    sims = model["similarity"][model["item_pos"][item], [model["item_pos"][j] for j in rated.index]]
+    positive = sims > 0
+    if not positive.any():
+        return mean, "user mean"
+    neighbour_ids = rated.index.to_numpy()[positive]
+    neighbour_sims = sims[positive]
+    order = np.lexsort((neighbour_ids, -neighbour_sims))[:MAX_NEIGHBOURS]   # highest first, ties by smaller id
+    centred = rated.loc[neighbour_ids[order]].to_numpy() - mean
+    weights = neighbour_sims[order]
+    return mean + (weights * centred).sum() / np.abs(weights).sum(), "neighbours"
+
+
+def task5_recommender(interactions: pd.DataFrame) -> dict:
+    """Sparsity, 80/20 hold-out RMSE against the global mean, and top-5 lists for users 1 to 3."""
+    users = sorted(interactions["user_id"].unique())
+    items = sorted(interactions["restaurant_id"].unique())
+    sparsity = 1 - len(interactions) / (len(users) * len(items))
+
+    train, test = train_test_split(interactions, test_size=0.2, random_state=SEED)
+    model = fit_item_cf(train, users, items)
+    results = [predict_item_cf(model, u, i) for u, i in zip(test["user_id"], test["restaurant_id"])]
+    predictions = np.array([value for value, _ in results])
+    sources = pd.Series([source for _, source in results]).value_counts()
+    rmse_cf = float(np.sqrt(np.mean((predictions - test["rating"].to_numpy()) ** 2)))
+    rmse_global = float(np.sqrt(np.mean((model["global_mean"] - test["rating"].to_numpy()) ** 2)))
+
+    print("\n=== Task 5: item-based collaborative filtering ===")
+    print(f"Ratings: {len(interactions)} | users: {len(users)} | restaurants: {len(items)} | "
+          f"matrix cells: {len(users) * len(items)}")
+    print(f"Sparsity: {sparsity:.4f} ({sparsity:.2%} of user-restaurant cells have no rating)")
+    print(f"Hold-out (seed 42): train {len(train)} ratings, test {len(test)} ratings | "
+          f"global training mean {model['global_mean']:.4f}")
+    print("Test predictions by rule: " + ", ".join(f"{name} {count}" for name, count in sources.items()))
+    print(f"Test RMSE: item-based CF {rmse_cf:.4f} | global-mean predictor {rmse_global:.4f} "
+          f"({1 - rmse_cf / rmse_global:.1%} lower)")
+    assert rmse_cf < rmse_global, "item-based CF must beat the global-mean predictor"
+
+    # After measuring on the hold-out, refit on every rating so the recommendations use all the evidence.
+    full_model = fit_item_cf(interactions, users, items)
+    print("\nTop-5 recommendations (model refitted on all ratings; restaurants the user rated anywhere excluded):")
+    top5 = {}
+    for user in RECOMMEND_FOR_USERS:
+        seen = set(interactions.loc[interactions["user_id"] == user, "restaurant_id"])
+        scored = pd.DataFrame([{"restaurant_id": item, "predicted": round(predict_item_cf(full_model, user, item)[0], 6)}
+                               for item in items if item not in seen])
+        best = scored.sort_values(["predicted", "restaurant_id"], ascending=[False, True]).head(5)
+        top5[user] = best["restaurant_id"].tolist()
+        print(f"  User {user} ({len(seen)} ratings, mean {full_model['user_mean'][user]:.4f}): "
+              + ", ".join(f"{r.restaurant_id} ({r.predicted:.6f})" for r in best.itertuples()))
+        if user in REFERENCE_TOP5:
+            assert top5[user] == REFERENCE_TOP5[user], f"user {user} top-5 differs from the brief's reference run"
+    print("Users 1 and 2 match the brief's reference run (assertion passed)")
+    return {"sparsity": sparsity, "rmse_cf": rmse_cf, "rmse_global": rmse_global, "top5": top5}
+
+
+# ------------------------------------------------------------
 # Main
 # ------------------------------------------------------------
 
@@ -242,9 +326,12 @@ def main() -> None:
     customers = pd.read_csv(CUSTOMERS_PATH)
     t1 = task1_segmentation(customers)
     task2_profiles_and_pca(customers, t1)
+
     orders = load_orders()
     t3 = task3_anomalies(orders)
     task4_sensitivity(orders, t3)
+
+    task5_recommender(pd.read_csv(INTERACTIONS_PATH))
 
 
 if __name__ == "__main__":
