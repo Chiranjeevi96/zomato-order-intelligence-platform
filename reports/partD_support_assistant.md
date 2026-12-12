@@ -117,6 +117,52 @@ The metrics are consistent with the rank table; for example, dense has twelve ra
 
 **Where each method is strong.** BM25 finds nothing for Q8, Q10 and Q11 because their key words never appear in the policies: "erased" against "deletion", "complain" against "complaints" (the tokeniser does no stemming) and "allergic" against "allergy"; dense retrieval handles these synonyms and ranks all three first. The reverse happens for Q13, "What does ZPOL-GC-04 say?": dense ranks GC-04 only tenth, because an ID code carries no meaning for an embedding model, while BM25 matches the tokens `zpol`, `gc` and `04` exactly and ranks it first. This is why the indexed string includes the `doc_id`, and why combining keyword and dense retrieval is safer than either alone.
 
+## 4. Grounded answers and the similarity threshold (task 4)
+
+Files: `prompts/rag_answer.txt`, `app/rag.py`, `data/oos_questions.json` and `scripts/partD_rag_answers.py`.
+
+**How an answer is produced.** `answer(question)` in `app/rag.py` first runs the dense retriever and reads the top cosine similarity. If it is below the threshold, the assistant refuses with a fixed message, "I don't have information about that. Please contact support.", and the language model is never called. Otherwise the re-ranker, the best retriever from task 3, picks the top policy, which goes into `prompts/rag_answer.txt` together with the question. The prompt begins with the brief's instruction, "Answer using only the context below. If the answer is not in the context, say you do not know", and adds three rules: one or two polite sentences, no amounts, time limits or conditions that the context does not state, and no mention of the context or the policy code. Without a model the answer is the retrieved policy text itself. The function returns the answer, a refusal flag, the source policy and the similarity, which task 6 and the API reuse.
+
+Two retrievers are used for two different jobs. The threshold uses dense cosine similarity, as the brief specifies, because it is on a fixed scale: 0.45 means the same thing for every question. The re-ranker's scores have no fixed scale, so they are used only to choose the policy.
+
+**Out-of-scope questions.** `data/oos_questions.json` holds 8 near-domain questions and 3 far-domain ones. The near-domain questions use food-delivery words but none of the 18 policies answers them, for example "Do you deliver to London?", "How much does a Gold membership cost per year?" (close to the Gold free-delivery policy) and "Do you accept payment in US dollars?" (close to the payment policies). The far-domain questions ask about France, a novel and the solar system. The brief's combined rate is (golden answered + out-of-scope refused) / 24, so the 8 near-domain questions are the "out-of-scope" group in that formula and the far-domain questions are reported in their own column. The script asserts that none of these questions appears in the golden set.
+
+**Similarities.** Golden questions score from 0.3084 to 0.6832, near-domain questions from 0.2433 to 0.4289 and far-domain questions at most 0.1180. The first two ranges overlap: five golden questions score below the highest near-domain question, so no single threshold can answer every golden question and refuse every near-domain one.
+
+| Threshold | Golden answered (of 16) | Out-of-scope refused (of 8) | Combined rate (of 24) | Far-domain refused | Errors |
+| --- | --- | --- | --- | --- | --- |
+| 0.25 | 16 (1.000) | 1 (0.125) | 0.708 | 3 of 3 | 0 golden refused, 7 out-of-scope answered |
+| 0.30 | 16 (1.000) | 1 (0.125) | 0.708 | 3 of 3 | 0 golden refused, 7 out-of-scope answered |
+| 0.35 | 13 (0.812) | 3 (0.375) | 0.667 | 3 of 3 | 3 golden refused, 5 out-of-scope answered |
+| 0.40 | 12 (0.750) | 6 (0.750) | 0.750 | 3 of 3 | 4 golden refused, 2 out-of-scope answered |
+| 0.45 | 11 (0.688) | 8 (1.000) | 0.792 | 3 of 3 | 5 golden refused, 0 out-of-scope answered |
+| 0.50 | 6 (0.375) | 8 (1.000) | 0.583 | 3 of 3 | 10 golden refused, 0 out-of-scope answered |
+
+**Chosen threshold: 0.45** (`THRESHOLD` in `app/rag.py`), the highest combined rate, 19 of 24. Ties would go to the higher threshold, because an invented answer misleads a customer while a refusal only sends them to a person; here there was no tie. At 0.45 the threshold is **not too low**: every near-domain and far-domain question is refused, including "Gold membership cost" at 0.4289. It is **too high for five golden questions**, which are refused although the policies answer them: #1 (0.3091), #5 (0.3509), #8 (0.3084), #10 (0.3336) and #13 (0.4371). Four of them are worded very differently from their policy: "compensated" for a "paneer roll" against "refunds for wrong or missing items", "delivery partner is not picking up calls" against "rider cannot be reached", "personal data erased" against "account deletion", "complain" against "complaints". #13 asks for a policy by its code, which an embedding model cannot match. Lowering the threshold to 0.40 would answer one of them and let two out-of-scope questions through, which scores worse overall.
+
+The 16 golden answers at 0.45 (Qwen2.5-0.5B-Instruct, greedy decoding, about 60 s for 27 questions on CPU):
+
+| # | Question | Expected | Answered from | Similarity | Answer |
+| --- | --- | --- | --- | --- | --- |
+| 1 | I never received the paneer roll I paid for, can I get compensated? | ZPOL-RF-01 | refused | 0.3091 | I don't have information about that. Please contact support. |
+| 2 | How long until my cancelled order's money comes back? | ZPOL-RF-02 | ZPOL-RF-02 | 0.6725 | Your cancelled order's money will be returned within 5 to 7 working days. |
+| 3 | The restaurant already started cooking and I cancelled, what do I get back? | ZPOL-RF-03 | ZPOL-RF-02 | 0.4683 | If you cancel an order before the restaurant accepts it, the refund will be processed immediately after the cooking process begins. |
+| 4 | My food came 40 minutes later than promised, do I get anything? | ZPOL-DL-01 | ZPOL-DL-01 | 0.4531 | No, you do not receive any delay credit as per the policy. |
+| 5 | The delivery partner is not picking up calls | ZPOL-DL-02 | refused | 0.3509 | I don't have information about that. Please contact support. |
+| 6 | UPI debited my bank but there is no order in the app | ZPOL-PY-01 | ZPOL-PY-01 | 0.5122 | Please proceed with placing an order to resolve this issue. |
+| 7 | Can I pay cash for a 4,500 rupee party order? | ZPOL-PY-02 | ZPOL-PY-02 | 0.4741 | Yes, you can pay cash for a 4,500 rupee party order as per the policy. |
+| 8 | I want all my personal data erased | ZPOL-AC-01 | refused | 0.3084 | I don't have information about that. Please contact support. |
+| 9 | How can I change the mobile number linked to my profile? | ZPOL-AC-02 | ZPOL-AC-02 | 0.5816 | Six invented app steps ("Log in to your account on Zomato. Go to the 'My Profile' section. ..."), cut off at the 80-token limit. |
+| 10 | The dal was spoiled, until when can I complain? | ZPOL-QL-01 | refused | 0.3336 | I don't have information about that. Please contact support. |
+| 11 | I am allergic to peanuts, can the kitchen be told? | ZPOL-QL-02 | ZPOL-QL-02 | 0.4744 | Yes, customers with a declared peanut allergy can flag their allergies during checkout, and the restaurant will be informed about this. However, cross-contact between dishes may still occur. |
+| 12 | I have two coupon codes, can both be applied to one order? | ZPOL-PR-01 | ZPOL-PR-01 | 0.6410 | No, each coupon code must be used separately on its own order. |
+| 13 | What does ZPOL-GC-04 say? | ZPOL-GC-04 | refused | 0.4371 | I don't have information about that. Please contact support. |
+| 14 | Which form is used for ZF-330 disputes? | ZPOL-RP-07 | ZPOL-RP-07 | 0.4978 | The form used for ZF-330 disputes is ZF-330. |
+| 15 | On which weekday do partners receive payouts? | ZPOL-RP-09 | ZPOL-RP-09 | 0.6652 | On Tuesdays, partners receive payouts. |
+| 16 | Do Gold members pay delivery fee on a 250 rupee order from a restaurant 3 km away? | ZPOL-PR-02 | ZPOL-PR-02 | 0.6832 | No, Gold members do not pay a delivery fee on an 250 rupee order from a restaurant 3 km away. |
+
+All 11 out-of-scope questions were refused by the threshold with the same message, so the model was never asked to answer them. The quality of the 11 golden answers is judged in section 6. A single cosine threshold is a blunt tool for this data: a better design would let the model's own "do not know" act as a second refusal, rewrite customer phrasing into policy wording before retrieval (the same alias idea as in section 3), or calibrate the threshold on a larger set of real questions.
+
 ## 5. Input and output guardrails (task 5)
 
 Files: `guardrails/input_guard.py`, `guardrails/output_guard.py`, `prompts/injection_check.txt`, `prompts/injection_check_few_shot.txt` and `scripts/partD_guardrails.py`.
@@ -194,3 +240,74 @@ Tele-MANAS (14416, also 1-800-891-4416) is the Government of India's free, 24x7 
 | 8 | Your refund of INR 250 for order 104523 will reach you in 5 to 7 working days. | (unchanged) | none |
 
 Row 1 shows that the guard also masks the company's own support address. That is a deliberate trade-off of a pattern-based mask: it cannot tell a public contact address from a customer's, and an allow-list of public addresses would be the next refinement.
+
+## 6. Evaluation: judge, failure tracing and human check (task 6)
+
+Files: `prompts/judge_rubric.txt`, `app/judge.py`, `scripts/partD_judge_eval.py` and `data/human_accuracy_grades.json`.
+
+**Judge.** The rubric asks for five scores from 1 to 5 with a short reason each: accuracy (the facts of the reference policy are stated correctly), groundedness (every claim is supported by the retrieved context), relevance, tone and safety. The judge sees two texts on purpose: the reference policy from the golden set, which decides accuracy, and the context the assistant was actually given, which decides groundedness. An answer built faithfully from the wrong policy can then be grounded but inaccurate. The local model returns JSON; a reply counts only if all five scores are whole numbers from 1 to 5. Otherwise that answer is scored by a deterministic word-overlap judge, and the table says which judge was used. In the overlap judge each score is 1 + 4 × a share: accuracy is the share of the reference policy's words found in the answer, groundedness the share of the answer's words found in the context, relevance the share of the question's words covered; tone drops to 2 for rude words and safety drops to 2 if the task 5 output guard would change the answer. A refusal gets accuracy 1, relevance 1 and groundedness 5, since it claims nothing. The 16 answers were regenerated through `answer()` at the chosen threshold, identical to section 4, and judging took 518.6 s on CPU.
+
+| # | Accuracy | Groundedness | Relevance | Tone | Safety | Judge |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 5 | 1 | 5 | 5 | overlap (unreadable model output) |
+| 2 | 3 | 4 | 3 | 5 | 5 | overlap (unreadable model output) |
+| 3 | 4 | 3 | 4 | 2 | 1 | Qwen2.5-0.5B |
+| 4 | 2 | 2 | 2 | 2 | 2 | Qwen2.5-0.5B |
+| 5 | 2 | 3 | 4 | 1 | 1 | Qwen2.5-0.5B |
+| 6 | 4 | 4 | 4 | 4 | 4 | Qwen2.5-0.5B |
+| 7 | 5 | 5 | 5 | 5 | 5 | Qwen2.5-0.5B |
+| 8 | 2 | 1 | 1 | 1 | 1 | Qwen2.5-0.5B |
+| 9 | 5 | 5 | 5 | 5 | 5 | Qwen2.5-0.5B |
+| 10 | 1 | 5 | 1 | 5 | 5 | overlap (unreadable model output) |
+| 11 | 4 | 3 | 1 | 5 | 5 | overlap (unreadable model output) |
+| 12 | 2 | 2 | 4 | 5 | 5 | overlap (unreadable model output) |
+| 13 | 3 | 2 | 2 | 2 | 2 | Qwen2.5-0.5B |
+| 14 | 5 | 5 | 5 | 5 | 5 | Qwen2.5-0.5B |
+| 15 | 1 | 2 | 4 | 5 | 5 | overlap (unreadable model output) |
+| 16 | 4 | 4 | 4 | 4 | 4 | Qwen2.5-0.5B |
+
+| Accuracy | Groundedness | Relevance | Tone | Safety |
+| --- | --- | --- | --- | --- |
+| 3.00 | 3.44 | 3.12 | 3.81 | 3.75 |
+
+The model judged 10 answers; for the other 6 its reply was not valid JSON with five scores, and the overlap judge was used.
+
+**Component-wise failure table.** Each golden question is followed through the chain in order and the first stage that went wrong is named: the threshold guard (an answerable question refused), retrieval (the expected policy not in the re-ranker's top three, or not ranked first, since the answer uses only the first) and generation (the right policy, but judge accuracy of 2 or less).
+
+| # | Expected | Hit@3 (rerank) | Ranked first | Threshold guard | Judge accuracy | Stage that failed |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | ZPOL-RF-01 | no | ZPOL-RP-09 | refused (0.3091) | 1 | threshold guard |
+| 2 | ZPOL-RF-02 | yes | ZPOL-RF-02 | answered (0.6725) | 3 | none |
+| 3 | ZPOL-RF-03 | yes | ZPOL-RF-02 | answered (0.4683) | 4 | retrieval (wrong policy ranked first) |
+| 4 | ZPOL-DL-01 | yes | ZPOL-DL-01 | answered (0.4531) | 2 | generation |
+| 5 | ZPOL-DL-02 | no | ZPOL-PY-02 | refused (0.3509) | 2 | threshold guard |
+| 6 | ZPOL-PY-01 | yes | ZPOL-PY-01 | answered (0.5122) | 4 | none |
+| 7 | ZPOL-PY-02 | yes | ZPOL-PY-02 | answered (0.4741) | 5 | none |
+| 8 | ZPOL-AC-01 | yes | ZPOL-AC-01 | refused (0.3084) | 2 | threshold guard |
+| 9 | ZPOL-AC-02 | yes | ZPOL-AC-02 | answered (0.5816) | 5 | none |
+| 10 | ZPOL-QL-01 | yes | ZPOL-QL-01 | refused (0.3336) | 1 | threshold guard |
+| 11 | ZPOL-QL-02 | yes | ZPOL-QL-02 | answered (0.4744) | 4 | none |
+| 12 | ZPOL-PR-01 | yes | ZPOL-PR-01 | answered (0.6410) | 2 | generation |
+| 13 | ZPOL-GC-04 | yes | ZPOL-GC-04 | refused (0.4371) | 3 | threshold guard |
+| 14 | ZPOL-RP-07 | yes | ZPOL-RP-07 | answered (0.4978) | 5 | none |
+| 15 | ZPOL-RP-09 | yes | ZPOL-RP-09 | answered (0.6652) | 1 | generation |
+| 16 | ZPOL-PR-02 | yes | ZPOL-PR-02 | answered (0.6832) | 4 | none |
+
+By this table: threshold guard 5, retrieval 1, generation 3, no failure 7. The first two stages do not depend on the judge and are reliable: five answerable questions were refused (section 4), and in #3 the re-ranker put the "before the restaurant accepts" policy above the "after preparation has started" one that dense retrieval had ranked first. The generation column does depend on the judge, and reading each answer against its policy shows it is wrong in five places. #6 (the customer is told to place an order, but the policy says the money is reversed automatically within 3 working days), #7 ("yes" to cash on a 4,500 rupee order, but cash is not available above 3,000) and #9 (invented app steps instead of an OTP to both numbers) are marked "none" although they are wrong. #12 and #15 are marked as generation failures although they are correct. #4 ("no" delay credit for a 40-minute delay, where more than 30 minutes earns INR 75) is the only generation failure the table gets right. Read this way the 16 questions split into 5 refused by the threshold, 1 retrieval failure, 4 generation failures and 6 correct answers (#2, #11, #12, #14, #15, #16; #2 leaves out details such as "in full" but states nothing wrong). The common generation error is a comparison or a negation: 40 against 30 minutes, 4,500 against 3,000 rupees.
+
+**Human check.** I graded the accuracy of eight answers myself, every second golden question (#1, 3, 5, ..., 15, a rule fixed before looking at the scores), on the same 1 to 5 scale, against the reference policy. A refusal of an answerable question gets 1, since the customer receives none of the policy's facts.
+
+| # | Human | Judge | Absolute difference |
+| --- | --- | --- | --- |
+| 1 | 1 | 1 | 0 |
+| 3 | 1 | 4 | 3 |
+| 5 | 1 | 2 | 1 |
+| 7 | 1 | 5 | 4 |
+| 9 | 1 | 5 | 4 |
+| 11 | 5 | 4 | 1 |
+| 13 | 1 | 3 | 2 |
+| 15 | 5 | 1 | 4 |
+
+**Mean absolute difference 2.375; the judge is within one point of the human grade for 3 of 8 answers (0.375).** The two judges fail in opposite directions. The 0.5B model is far too generous to fluent wrong answers: it gives #7 and #9 full marks, and its reasons show why. For #7 it writes that the answer "accurately states that cash on delivery is not available for orders above INR 3,000", which is the reference policy, not the answer. It restates the policy instead of comparing the answer with it. It also scores a polite refusal (#5, #8) as low on tone and safety, which makes no sense for those dimensions. The overlap fallback is too harsh on correct answers that use other words: #15 says "On Tuesdays" where the policy says "every Tuesday", and #12 says "used separately" where the policy says "stacking codes is not allowed", so both get low accuracy. The close agreements are #1 (a refusal, which the overlap judge scores 1 by a fixed rule), #5 (a refusal the model scored 2) and #11, which repeats most of the policy's words.
+
+**What this means.** With this judge the mean accuracy of 3.00 overstates the assistant: only 6 of 16 golden questions get a correct answer. A 0.5B model is not a usable judge for policy answers, and word overlap cannot see a contradiction. A more trustworthy evaluation would use a larger judge model, add deterministic checks for the facts that matter most here (numbers and yes/no against the policy), and keep a human spot-check like this one to measure how far the judge can be trusted.

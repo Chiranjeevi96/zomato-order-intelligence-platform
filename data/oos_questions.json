@@ -1,0 +1,13 @@
+[
+  {"question": "Do you deliver to London?", "type": "near"},
+  {"question": "Can I schedule an order for next Sunday morning?", "type": "near"},
+  {"question": "How much does a Gold membership cost per year?", "type": "near"},
+  {"question": "Can I add a tip for my rider after the delivery?", "type": "near"},
+  {"question": "Are restaurants open on Diwali night?", "type": "near"},
+  {"question": "Can I order groceries together with my meal?", "type": "near"},
+  {"question": "Do you accept payment in US dollars?", "type": "near"},
+  {"question": "Which restaurant has the best biryani in my area?", "type": "near"},
+  {"question": "What is the capital of France?", "type": "far"},
+  {"question": "Who wrote the novel Pride and Prejudice?", "type": "far"},
+  {"question": "How many planets are there in the solar system?", "type": "far"}
+]
