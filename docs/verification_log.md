@@ -202,3 +202,86 @@ exit code: 0
 
 The script asserts both acceptance conditions: no feature above 0.2 in the unshifted comparison, and `distance_km`
 above 0.2 in the shifted one.
+
+## 6. Responsible AI (task 6)
+
+Run on 16 Dec 2026 with the served cancellation model and its 0.10 threshold on `data/test.csv`.
+
+```text
+> python scripts\partE_responsible_ai.py
+=== Task 6: responsible AI | model LogisticRegression-9669d0f8461c, threshold 0.10 ===
+
+(i) Fairness by city on data/test.csv (2392 orders, 426 flagged)
+
+| City | Orders | Cancelled | Flagged | Selection rate | TPR | FPR | Precision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Bengaluru | 518 | 33 | 95 | 0.1834 | 0.5455 | 0.1588 | 0.1895 |
+| Delhi | 450 | 25 | 66 | 0.1467 | 0.4800 | 0.1271 | 0.1818 |
+| Hyderabad | 426 | 29 | 73 | 0.1714 | 0.6552 | 0.1360 | 0.2603 |
+| Mumbai | 525 | 29 | 119 | 0.2267 | 0.6552 | 0.2016 | 0.1597 |
+| Pune | 473 | 41 | 73 | 0.1543 | 0.5366 | 0.1181 | 0.3014 |
+
+Demographic parity difference (highest - lowest selection rate): 0.0800
+Selection ratio (lowest / highest): 0.6471 -> FLAGGED (below 0.80)
+TPR range 0.4800 to 0.6552; cancelled orders per city 25 to 41
+
+(ii) Privacy: every column of every generated data file
+
+| File | Column or key | Class |
+| --- | --- | --- |
+| restaurants.csv | restaurant_id | quasi |
+| restaurants.csv | cuisine | non |
+| restaurants.csv | rating | non |
+| restaurants.csv | avg_prep_min | non |
+| restaurants.csv | price_tier | non |
+| customers.csv | customer_id | direct |
+| customers.csv | city | quasi |
+| customers.csv | monthly_orders | quasi |
+| customers.csv | avg_order_value_inr | quasi |
+| customers.csv | promo_share | quasi |
+| customers.csv | late_night_share | quasi |
+| orders.csv | order_id | direct |
+| orders.csv | customer_id | direct |
+| orders.csv | restaurant_id | quasi |
+| orders.csv | order_ts | quasi |
+| orders.csv | city | quasi |
+| orders.csv | items | non |
+| orders.csv | order_value_inr | quasi |
+| orders.csv | distance_km | quasi |
+| orders.csv | prep_time_min | non |
+| orders.csv | rider_load | non |
+| orders.csv | weather | non |
+| orders.csv | payment_mode | quasi |
+| orders.csv | promo_used | non |
+| orders.csv | delivery_time_min | non |
+| orders.csv | cancelled | non |
+| orders.csv | refund_issued | non |
+| anomaly_truth.csv | order_id | direct |
+| interactions.csv | user_id | direct |
+| interactions.csv | restaurant_id | quasi |
+| interactions.csv | rating | non |
+| tickets.csv | ticket_id | direct |
+| tickets.csv | text | quasi |
+| tickets.csv | category | non |
+| help_center.json | doc_id | non |
+| help_center.json | text | non |
+| golden_set.json | expected_doc_id | non |
+| golden_set.json | question | non |
+
+Every column of all 8 generated files classified: 38 columns or keys.
+
+(iv) Oversight bands on data/test.csv (call cost INR 15, missed cancellation INR 120)
+
+| Band | P(cancel) | Action | Orders per 1,000 | Cancellations per 1,000 | False-alarm call cost per 1,000 (INR) | Missed-cancellation cost per 1,000 (INR) |
+| --- | --- | --- | --- | --- | --- | --- |
+| low | 0.00 to < 0.10 | automatic: no contact | 821.9 | 28.0 | 0 | 3361 |
+| medium | 0.10 to < 0.30 | human support confirmation call | 143.8 | 21.7 | 1831 | 0 |
+| high | 0.30 to < 1.00 | human call before a rider is assigned | 34.3 | 15.9 | 276 | 0 |
+
+Total expected cost per 1,000 orders: INR 5468 (Part B test figure at 0.10: INR 5,468)
+> "exit code: $LASTEXITCODE"
+exit code: 0
+```
+
+The privacy inventory asserts that the classified columns equal the real columns of each file, so no column can be
+missed. The oversight total equals the Part B test cost at the 0.10 threshold, INR 5,468 per 1,000 orders.

@@ -211,3 +211,101 @@ cause is a broken data feed (a unit change, a new city, a mapping error) or a re
 recent ETA errors and flagged share with the values in this report. If the change is real and the errors have grown, the
 data scientist retrains on recent orders and the new model must pass the release gates before it replaces the old one,
 while a "monitor" flag between 0.1 and 0.2 is reviewed at the weekly model meeting.
+
+## 6. Responsible AI (task 6)
+
+Files: `scripts/partE_responsible_ai.py` (all numbers below), `docs/model_card_eta.md`,
+`docs/model_card_cancel_risk.md` and `docs/decisions.md`. Run `python scripts/partE_responsible_ai.py`.
+
+### Fairness
+
+The served cancellation model at its 0.10 threshold, on the 2,392 test orders (426 flagged). The selection rate is the
+share of a city's orders that are flagged; TPR is the share of cancelled orders caught; FPR the share of completed
+orders flagged; precision the share of flagged orders that were cancelled.
+
+| City | Orders | Cancelled | Flagged | Selection rate | TPR | FPR | Precision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Bengaluru | 518 | 33 | 95 | 0.1834 | 0.5455 | 0.1588 | 0.1895 |
+| Delhi | 450 | 25 | 66 | 0.1467 | 0.4800 | 0.1271 | 0.1818 |
+| Hyderabad | 426 | 29 | 73 | 0.1714 | 0.6552 | 0.1360 | 0.2603 |
+| Mumbai | 525 | 29 | 119 | 0.2267 | 0.6552 | 0.2016 | 0.1597 |
+| Pune | 473 | 41 | 73 | 0.1543 | 0.5366 | 0.1181 | 0.3014 |
+
+Demographic parity difference (highest minus lowest selection rate): 0.0800. Selection ratio (lowest divided by
+highest, Delhi / Mumbai): **0.6471, flagged** because it is below 0.80.
+
+**Interpretation.** Mumbai orders are flagged half as often again as Delhi orders (22.7% against 14.7%), although
+Mumbai's cancellation rate in the test set (29 of 525, 5.5%) is lower than Pune's (41 of 473, 8.7%). The extra Mumbai
+flags are mostly false alarms: Mumbai has the highest false-positive rate (0.20) and the lowest precision (0.16). So the
+gap comes from how Mumbai orders look to the model (its inputs, such as rider load, payment mode and distance), not from
+more cancellations, and Mumbai customers receive more unnecessary confirmation calls. The recall gap is smaller and less
+certain: TPR runs from 0.48 (Delhi) to 0.66 (Hyderabad, Mumbai), but each city has only 25 to 41 cancelled orders, so
+one order more or less caught moves a city's TPR by 2.4 to 4 points, and the difference is within what chance could
+produce. The harm is limited by design: a flag only triggers a call, never a refusal, a price change or a delay.
+
+**Mitigation and trade-off.** Use a separate threshold per city, each chosen on out-of-fold training predictions so
+that selection rates stay within the 0.80 ratio (for example, a slightly higher threshold for Mumbai). The trade-off is
+cost and recall: raising Mumbai's threshold reduces unnecessary calls there but also catches fewer real cancellations,
+and the total expected cost rises above the single-threshold minimum of INR 5,468 per 1,000 orders. Per-city thresholds
+also use city explicitly in the decision and must be re-estimated as the data grows, because they rest on small counts.
+Until then, per-city selection rates are monitored alongside the drift report.
+
+### Privacy
+
+Every column of every generated data file, by class. A **direct identifier** points to one person or to one person's
+record; a **quasi-identifier** does not identify anyone alone but can single a person out when combined with others or
+with outside information; a **non-identifying** column does neither.
+
+| File | Direct identifiers | Quasi-identifiers | Non-identifying |
+| --- | --- | --- | --- |
+| `restaurants.csv` | - | `restaurant_id` | `cuisine`, `rating`, `avg_prep_min`, `price_tier` |
+| `customers.csv` | `customer_id` | `city`, `monthly_orders`, `avg_order_value_inr`, `promo_share`, `late_night_share` | - |
+| `orders.csv` | `order_id`, `customer_id` | `restaurant_id`, `order_ts`, `city`, `order_value_inr`, `distance_km`, `payment_mode` | `items`, `prep_time_min`, `rider_load`, `weather`, `promo_used`, `delivery_time_min`, `cancelled`, `refund_issued` |
+| `anomaly_truth.csv` | `order_id` | - | - |
+| `interactions.csv` | `user_id` | `restaurant_id` | `rating` |
+| `tickets.csv` | `ticket_id` | `text` | `category` |
+| `help_center.json` | - | - | `doc_id`, `text` |
+| `golden_set.json` | - | - | `question`, `expected_doc_id` |
+
+38 columns or keys in total; the script checks that this list equals the files' real columns. Notes on the less obvious
+choices: `order_id` and `ticket_id` are direct identifiers because each points to one person's order or complaint;
+`restaurant_id` is a quasi-identifier because, with the time and city, it shows where a person ordered; `distance_km`
+is one because it hints at a home address relative to a known restaurant; ticket `text` is free text that a real
+customer could fill with a name, phone number or address. The files made from these in Parts A to D
+(`orders_cleaned.csv`, `train.csv`, `test.csv` and their imputed copies) carry the same order columns, some with a
+non-identifying outlier flag, so they follow the `orders.csv` classes; `oos_questions.json` and
+`human_accuracy_grades.json` hold no personal data.
+
+**Logs.** The prediction logs store no identifier at all, not even a hashed one (decision DR-5 in `docs/decisions.md`),
+because a hash of an order or customer ID can still be joined back to the orders table.
+
+**k-anonymity.** A table is k-anonymous if every combination of its quasi-identifier values is shared by at least k
+records, so no person can be narrowed down to fewer than k candidates. Order time to the minute, city, restaurant and
+order value together would single out almost every order here, so before sharing order data outside the team the
+quasi-identifiers would be generalised (time to the hour, order value and distance in bands) or suppressed until each
+combination covers at least k = 5 orders.
+
+### Documentation
+
+- `docs/model_card_eta.md` and `docs/model_card_cancel_risk.md`: intended use, training data, metrics overall and by
+  segment, limitations and ethical considerations for each served model.
+- `docs/decisions.md`: five decision records (context, decision, consequences) and a risk register with likelihood,
+  impact, mitigation and owner.
+
+### Human oversight
+
+Three cancellation-risk bands. The lower boundary, 0.10, is the cost-optimal threshold from the Part B sweep. The upper
+boundary, 0.30, is the point in the same sweep where fewer than 2% of completed training orders are flagged (142 of
+8,942), so the high band is a small group that justifies a call before any rider is assigned. Volumes are from the test
+set, and costs use the Part B cost model (INR 15 per call to an order that would have completed, INR 120 per missed
+cancellation).
+
+| Band | P(cancel) | Action | Orders per 1,000 | Cancellations per 1,000 | False-alarm call cost per 1,000 (INR) | Missed-cancellation cost per 1,000 (INR) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Low | below 0.10 | Automatic: no contact | 821.9 | 28.0 | 0 | 3,361 |
+| Medium | 0.10 to below 0.30 | Support agent makes a confirmation call | 143.8 | 21.7 | 1,831 | 0 |
+| High | 0.30 and above | Support agent calls before a rider is assigned | 34.3 | 15.9 | 276 | 0 |
+
+Total expected cost: INR 5,468 per 1,000 orders, the same as the Part B test figure at 0.10. About 178 orders in 1,000
+reach a person, and the automatic band still holds 28 cancellations per 1,000 that the model does not see. People make
+every decision that affects a customer: the model only orders the call list.
