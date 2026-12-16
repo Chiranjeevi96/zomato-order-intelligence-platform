@@ -64,6 +64,46 @@ and plain `assert` statements, so any failure stops the script with a non-zero e
 The injection attempt was blocked by Level 1 (keywords); the 0.5B model at Level 2 answered that it was not an attack.
 This is the weakness measured in Part D section 5, and it shows why the combined guard keeps Level 1.
 
+## 3. Release gates (task 3)
+
+File: `mlops/pipeline_gates.py`. Run `python mlops/pipeline_gates.py`; the exit status is 0 only if every check
+passes, so an automated build can stop a release on a non-zero status.
+
+| Gate | Check | Threshold | Result on 16 Dec |
+| --- | --- | --- | --- |
+| (a) data quality | No missing values after the pipeline | 0 | 0 missing cells |
+| (a) data quality | Exact feature count | 29 | 29 |
+| (a) data quality | Binary `cancelled` target | values 0 and 1 only | 0 and 1 |
+| (a) data quality | No constant feature | none | none |
+| (a) data quality | Minority-class share | at least 5% | 6.54% |
+| (b) model | ETA test RMSE below the mean baseline | at least 30% lower | 5.5793 vs 14.7496, 62.2% lower |
+| (b) model | Cancellation PR-AUC | at least twice the positive rate | 0.3260 vs 2 x 0.0656 = 0.1313 |
+| (b) model | Predicted probabilities | no NaN | 0 of 2,392 |
+| (c) output | Cancellation labels at the saved threshold | 0 or 1 only | 0 and 1 |
+| (c) output | ETA predictions | all positive | minimum 21.92 minutes |
+
+**How the checks are made.** The data-quality gate runs the saved pipeline without its final model, so it checks what
+the model actually receives after `build_features`, imputation, scaling and one-hot encoding. The expected width of 29
+is worked out from the specification, not read from the model: 13 numeric features plus the one-hot columns with the
+first level dropped (city 4, weather 2, payment mode 3, cuisine 5, distance band 2). A pipeline that produced a
+different width would fail. A feature is constant if its range (maximum minus minimum) is 0; such a column carries no
+information and usually means a broken data feed. The model gate compares the ETA model with a baseline that predicts
+the training-set mean for every order, and the cancellation model with the positive rate, which is the PR-AUC a model
+with no skill would reach.
+
+**Deliberate failure.** `python mlops/pipeline_gates.py --constant-column items` feeds a copy of the training data in
+which `items` is 4 for every order. The data-quality gate fails with "no constant feature (constant: num__items)" and
+the script exits with status 1; the model and output gates still pass, because they use the saved models on the test
+set. Both runs are in `docs/verification_log.md`.
+
+**The 5% minority rule.** Cancellations are 6.54% of training orders, so the gate passes. A fixed 5% floor is a
+reasonable default for spotting a broken label column, but cancellation is a naturally rare event: a normal week with
+fewer cancellations (better weather, fewer cash orders) could fall below 5% while the data is perfectly healthy, and
+the gate would then block a good release. For a rare event the floor should be set from the observed rate, for
+example half of the long-run share (about 3%), or replaced by a check that the share has not moved far from the
+training share. What the gate must catch is a share near 0% or far above normal, which signals a labelling failure,
+not a rate that is low because the event itself is rare.
+
 ## 4. Structured logging and metrics (task 4)
 
 Files: `mlops/monitoring.py` (logger and metrics, wired into every prediction endpoint in E1) and

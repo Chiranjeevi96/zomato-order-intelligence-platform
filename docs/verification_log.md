@@ -52,6 +52,64 @@ What this shows:
 - The five errors in the metrics are the five deliberate 422 requests. The high mean and P99 latency come from the
   two `/support/ask` calls, the first of which loads the embedding, re-ranking and language models.
 
+## 3. Release gates (task 3)
+
+Run on 16 Dec 2026. First on the real training data, then on a copy of it in which `items` has one value for every
+order. The copy is made in memory; `data/train.csv` is not changed.
+
+```text
+> python mlops\pipeline_gates.py
+=== Task 3: release gates | data-quality input: data/train.csv ===
+
+| Gate | Check | Result | Detail |
+| --- | --- | --- | --- |
+| (a) data quality | no missing values after the pipeline | PASS | 0 missing cells |
+| (a) data quality | exact feature count | PASS | 29 columns, expected 29 |
+| (a) data quality | binary cancelled target | PASS | values [0, 1] |
+| (a) data quality | no constant feature | PASS | none |
+| (a) data quality | minority-class share >= 5% | PASS | cancelled share 0.0654 |
+| (b) model | ETA test RMSE at least 30% below baseline | PASS | RMSE 5.5793 vs baseline 14.7496 (62.2% lower) |
+| (b) model | cancellation PR-AUC at least twice the positive rate | PASS | PR-AUC 0.3260 vs 2 x 0.0656 = 0.1313 |
+| (b) model | no NaN in predicted probabilities | PASS | 0 NaN of 2392 |
+| (c) output | cancellation labels only 0 or 1 | PASS | values [0, 1] |
+| (c) output | ETA predictions all positive | PASS | minimum 21.9230 minutes over 2392 orders |
+(a) data quality gate: PASS
+(b) model gate: PASS
+(c) output gate: PASS
+
+ALL GATES PASSED: release allowed
+> "exit code: $LASTEXITCODE"
+exit code: 0
+```
+
+```text
+> python mlops\pipeline_gates.py --constant-column items
+=== Task 3: release gates | data-quality input: copy of data/train.csv with items set to 4 ===
+
+| Gate | Check | Result | Detail |
+| --- | --- | --- | --- |
+| (a) data quality | no missing values after the pipeline | PASS | 0 missing cells |
+| (a) data quality | exact feature count | PASS | 29 columns, expected 29 |
+| (a) data quality | binary cancelled target | PASS | values [0, 1] |
+| (a) data quality | no constant feature | FAIL | constant: num__items |
+| (a) data quality | minority-class share >= 5% | PASS | cancelled share 0.0654 |
+| (b) model | ETA test RMSE at least 30% below baseline | PASS | RMSE 5.5793 vs baseline 14.7496 (62.2% lower) |
+| (b) model | cancellation PR-AUC at least twice the positive rate | PASS | PR-AUC 0.3260 vs 2 x 0.0656 = 0.1313 |
+| (b) model | no NaN in predicted probabilities | PASS | 0 NaN of 2392 |
+| (c) output | cancellation labels only 0 or 1 | PASS | values [0, 1] |
+| (c) output | ETA predictions all positive | PASS | minimum 21.9230 minutes over 2392 orders |
+(a) data quality gate: FAIL
+(b) model gate: PASS
+(c) output gate: PASS
+
+RELEASE BLOCKED. Reasons: no constant feature (constant: num__items)
+> "exit code: $LASTEXITCODE"
+exit code: 1
+```
+
+The second run is blocked by the data-quality gate, which names the failing check and the column: `num__items` is
+the `items` input after the numeric part of the pipeline.
+
 ## 4. Logging, metrics and latency (task 4)
 
 Run on 15 Dec 2026. A fresh service is started by `with TestClient(app)`, so the counters describe only these
