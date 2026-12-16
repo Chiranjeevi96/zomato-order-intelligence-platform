@@ -51,3 +51,55 @@ What this shows:
 - The injection attempt is refused by the input guard (Level 1 keywords; the 0.5B model at Level 2 did not flag it).
 - The five errors in the metrics are the five deliberate 422 requests. The high mean and P99 latency come from the
   two `/support/ask` calls, the first of which loads the embedding, re-ranking and language models.
+
+## 4. Logging, metrics and latency (task 4)
+
+Run on 15 Dec 2026. A fresh service is started by `with TestClient(app)`, so the counters describe only these
+200 requests. Latency is measured inside the service around the model call.
+
+```text
+> python scripts\partE_load_test.py
+=== Task 4: 200 prediction requests through the TestClient ===
+Requests: 200 (100 x /predict/eta, 100 x /predict/cancel-risk), all 200
+
+| Metric | Value |
+| --- | --- |
+| Total predictions (counter) | 200 |
+| Total errors (counter) | 0 |
+| Flagged share of the last 100 cancellation-risk predictions (gauge) | 0.28 |
+| Latency P50 (ms) | 10.000 |
+| Latency P95 (ms) | 11.279 |
+| Latency P99 (ms) | 12.126 |
+| Latency mean (ms) | 10.708 |
+| Latency max (ms) | 136.281 |
+
+200 new lines in logs/predictions.jsonl, every one with exactly these keys: confidence, confidence_type, endpoint, latency_ms, model_version, prediction, timestamp
+First 20 of them:
+
+{"timestamp": "2026-12-15T07:22:48.714+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 50.0862, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 136.281}
+{"timestamp": "2026-12-15T07:22:48.730+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.9788, "confidence_type": "probability_of_predicted_class", "latency_ms": 9.727}
+{"timestamp": "2026-12-15T07:22:48.730+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 58.973, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 9.989}
+{"timestamp": "2026-12-15T07:22:48.747+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 1, "confidence": 0.778, "confidence_type": "probability_of_predicted_class", "latency_ms": 9.562}
+{"timestamp": "2026-12-15T07:22:48.762+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 57.512, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 10.22}
+{"timestamp": "2026-12-15T07:22:48.778+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.9902, "confidence_type": "probability_of_predicted_class", "latency_ms": 10.622}
+{"timestamp": "2026-12-15T07:22:48.794+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 37.3285, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 11.077}
+{"timestamp": "2026-12-15T07:22:48.810+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.992, "confidence_type": "probability_of_predicted_class", "latency_ms": 12.825}
+{"timestamp": "2026-12-15T07:22:48.826+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 58.0727, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 11.26}
+{"timestamp": "2026-12-15T07:22:48.841+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 1, "confidence": 0.547, "confidence_type": "probability_of_predicted_class", "latency_ms": 12.119}
+{"timestamp": "2026-12-15T07:22:48.857+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 50.8897, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 10.778}
+{"timestamp": "2026-12-15T07:22:48.873+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.9892, "confidence_type": "probability_of_predicted_class", "latency_ms": 11.008}
+{"timestamp": "2026-12-15T07:22:48.889+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 77.958, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 10.045}
+{"timestamp": "2026-12-15T07:22:48.911+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 1, "confidence": 0.8863, "confidence_type": "probability_of_predicted_class", "latency_ms": 11.567}
+{"timestamp": "2026-12-15T07:22:48.924+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 37.2756, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 9.737}
+{"timestamp": "2026-12-15T07:22:48.938+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.9505, "confidence_type": "probability_of_predicted_class", "latency_ms": 10.193}
+{"timestamp": "2026-12-15T07:22:48.951+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 62.3644, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 9.615}
+{"timestamp": "2026-12-15T07:22:48.965+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.9715, "confidence_type": "probability_of_predicted_class", "latency_ms": 10.28}
+{"timestamp": "2026-12-15T07:22:48.978+00:00", "endpoint": "/predict/eta", "model_version": "Lasso-1b2d361d1250", "prediction": 58.9581, "confidence": 5.5793, "confidence_type": "test_rmse_minutes", "latency_ms": 9.449}
+{"timestamp": "2026-12-15T07:22:48.992+00:00", "endpoint": "/predict/cancel-risk", "model_version": "LogisticRegression-9669d0f8461c", "prediction": 0, "confidence": 0.9235, "confidence_type": "probability_of_predicted_class", "latency_ms": 10.261}
+> "exit code: $LASTEXITCODE"
+exit code: 0
+```
+
+The script itself asserts that the run added exactly 200 lines to `logs/predictions.jsonl` and that every line has
+exactly the seven keys shown: no request field, identifier or personal data is written. The log file is excluded from
+Git by `.gitignore`.
