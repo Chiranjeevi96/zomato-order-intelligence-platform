@@ -155,3 +155,59 @@ under, so it describes the slow tail directly: the customers who wait longest ar
 that makes several calls is only as fast as its slowest call. A service-level target is therefore set on P99 (for
 example, under 50 ms) rather than on the mean. With 200 requests, P99 is set by the two or three slowest values, so the
 one warm-up request does not move it; a longer run would measure the tail more reliably.
+
+## 5. Drift detection (task 5)
+
+File: `mlops/drift.py`. Run `python mlops/drift.py`. The reference is `data/train.csv`, the data the models learned from.
+
+**Method.** For six numeric inputs the script computes the two-sample Kolmogorov-Smirnov (KS) test and the Population
+Stability Index (PSI), ignoring missing values. KS asks whether two samples come from different distributions: its
+statistic is the largest gap between their cumulative distributions, from 0 to 1. PSI measures how far the distribution
+has moved: the reference is cut into 10 bins at its own deciles, and PSI = sum over bins of (actual share - expected
+share) x ln(actual share / expected share), with 1e-4 used for an empty bin. The outer edges are open, so values beyond
+the training range still fall into a bin. Where deciles coincide, duplicate edges are dropped and the real bin count is
+shown: `items` has 6 bins, `rider_load` 5, and `promo_used`, which is only 0 or 1, collapses to one bin with PSI 0 by
+definition. Weather is categorical, so its PSI compares the shares of clear, rain, heavy rain and missing directly.
+`prep_time_min` is excluded from the models by the Part B leakage register but is still monitored as an input and marked
+"not a model feature". Flags: no drift below 0.1, monitor from 0.1 to 0.2, significant drift above 0.2.
+
+The shifted copy adds 4 km to every distance and relabels clear and rain orders as heavy rain, chosen at random with
+seed 42, until heavy rain is exactly 25% of rows: from 184 to 598 of 2,392 orders.
+
+**Table (a).** The test set against the training set:
+
+| Feature | Model feature | Bins | KS statistic | KS p-value | PSI | Flag |
+| --- | --- | --- | --- | --- | --- | --- |
+| items | yes | 6 | 0.0080 | 0.9996 | 0.0007 | no drift |
+| order_value_inr | yes | 10 | 0.0133 | 0.8861 | 0.0017 | no drift |
+| distance_km | yes | 10 | 0.0142 | 0.8471 | 0.0031 | no drift |
+| prep_time_min | not a model feature | 10 | 0.0144 | 0.8324 | 0.0030 | no drift |
+| rider_load | yes | 5 | 0.0048 | 1 | 0.0009 | no drift |
+| promo_used | yes | 1 | 0.0080 | 0.9996 | 0.0000 | no drift |
+| weather (categorical) | yes | 4 | - | - | 0.0007 | no drift |
+
+**Table (b).** The shifted test copy against the training set:
+
+| Feature | Model feature | Bins | KS statistic | KS p-value | PSI | Flag |
+| --- | --- | --- | --- | --- | --- | --- |
+| items | yes | 6 | 0.0080 | 0.9996 | 0.0007 | no drift |
+| order_value_inr | yes | 10 | 0.0133 | 0.8861 | 0.0017 | no drift |
+| distance_km | yes | 10 | 0.6178 | 3.409e-321 | 4.8945 | significant drift |
+| prep_time_min | not a model feature | 10 | 0.0144 | 0.8324 | 0.0030 | no drift |
+| rider_load | yes | 5 | 0.0048 | 1 | 0.0009 | no drift |
+| promo_used | yes | 1 | 0.0080 | 0.9996 | 0.0000 | no drift |
+| weather (categorical) | yes | 4 | - | - | 0.2330 | significant drift |
+
+**Reading the results.** The test set was split at random from the same orders as the training set, so no drift is
+expected, and every PSI is below 0.01 with KS p-values from 0.83 to 1. In the shifted copy, distance drifts far beyond
+the 0.2 line (PSI 4.89, KS statistic 0.62): adding 4 km moves almost every order into the top training bins. The weather
+change is also flagged (PSI 0.233). The other inputs were not changed, so their values are identical to table (a). Both
+shifts matter for the ETA model: distance and heavy rain are two of its strongest inputs, and orders 4 km further than
+anything common in training ask a linear model to extrapolate. PSI is the better guide to action than the KS p-value:
+with about 2,400 rows a KS test can call a tiny, harmless shift significant, while PSI reports the size of the change.
+
+**Response.** When any model input passes PSI 0.2, the on-call ML engineer checks within one working day whether the
+cause is a broken data feed (a unit change, a new city, a mapping error) or a real change in orders, and compares the
+recent ETA errors and flagged share with the values in this report. If the change is real and the errors have grown, the
+data scientist retrains on recent orders and the new model must pass the release gates before it replaces the old one,
+while a "monitor" flag between 0.1 and 0.2 is reviewed at the weekly model meeting.

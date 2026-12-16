@@ -161,3 +161,44 @@ exit code: 0
 The script itself asserts that the run added exactly 200 lines to `logs/predictions.jsonl` and that every line has
 exactly the seven keys shown: no request field, identifier or personal data is written. The log file is excluded from
 Git by `.gitignore`.
+
+## 5. Drift detection (task 5)
+
+Run on 16 Dec 2026. Reference: `data/train.csv`. The shifted copy is built in memory from `data/test.csv`.
+
+```text
+> python mlops\drift.py
+=== Task 5: drift detection | reference data/train.csv ===
+Shifted copy: distance_km + 4; heavy_rain 184 -> 598 of 2392 rows (seed 42)
+
+(a) data/test.csv against data/train.csv
+
+| Feature | Model feature | Bins | KS statistic | KS p-value | PSI | Flag |
+| --- | --- | --- | --- | --- | --- | --- |
+| items | yes | 6 | 0.0080 | 0.9996 | 0.0007 | no drift |
+| order_value_inr | yes | 10 | 0.0133 | 0.8861 | 0.0017 | no drift |
+| distance_km | yes | 10 | 0.0142 | 0.8471 | 0.0031 | no drift |
+| prep_time_min | not a model feature | 10 | 0.0144 | 0.8324 | 0.0030 | no drift |
+| rider_load | yes | 5 | 0.0048 | 1 | 0.0009 | no drift |
+| promo_used | yes | 1 | 0.0080 | 0.9996 | 0.0000 | no drift |
+| weather (categorical) | yes | 4 | - | - | 0.0007 | no drift |
+
+(b) shifted test copy against data/train.csv
+
+| Feature | Model feature | Bins | KS statistic | KS p-value | PSI | Flag |
+| --- | --- | --- | --- | --- | --- | --- |
+| items | yes | 6 | 0.0080 | 0.9996 | 0.0007 | no drift |
+| order_value_inr | yes | 10 | 0.0133 | 0.8861 | 0.0017 | no drift |
+| distance_km | yes | 10 | 0.6178 | 3.409e-321 | 4.8945 | significant drift |
+| prep_time_min | not a model feature | 10 | 0.0144 | 0.8324 | 0.0030 | no drift |
+| rider_load | yes | 5 | 0.0048 | 1 | 0.0009 | no drift |
+| promo_used | yes | 1 | 0.0080 | 0.9996 | 0.0000 | no drift |
+| weather (categorical) | yes | 4 | - | - | 0.2330 | significant drift |
+
+Checks: no feature above 0.2 in (a); distance_km above 0.2 in (b).
+> "exit code: $LASTEXITCODE"
+exit code: 0
+```
+
+The script asserts both acceptance conditions: no feature above 0.2 in the unshifted comparison, and `distance_km`
+above 0.2 in the shifted one.
