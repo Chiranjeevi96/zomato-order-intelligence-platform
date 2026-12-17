@@ -64,6 +64,59 @@ and plain `assert` statements, so any failure stops the script with a non-zero e
 The injection attempt was blocked by Level 1 (keywords); the 0.5B model at Level 2 answered that it was not an attack.
 This is the weakness measured in Part D section 5, and it shows why the combined guard keeps Level 1.
 
+## 2. Packaging and Docker (task 2)
+
+Files: `requirements.txt` (exact versions), `Dockerfile` (the API image) and `.dockerignore` (what stays out of the
+build). Build with `docker build -t zomato-api .` and run with `docker run -p 8000:8000 zomato-api`.
+
+**Dependencies.** `requirements.txt` is the output of `pip freeze` on the development PC: 120 packages, each pinned to
+the version that produced the results in Parts A to E. On that PC, `pip install --dry-run -r requirements.txt` has
+nothing to install, so the file and the working environment are the same. Linux needs two things Windows does not:
+
+| Item | Why | How it is handled |
+| --- | --- | --- |
+| `uvloop` | chromadb installs uvicorn with its standard extras, which add uvloop on Linux and macOS only | pinned as `uvloop==0.24.0; sys_platform != "win32"`, so pip skips it on Windows |
+| CPU-only PyTorch | from the default index, `torch` on Linux brings about 20 NVIDIA CUDA packages that a CPU service never uses | the Dockerfile adds `--extra-index-url https://download.pytorch.org/whl/cpu`; the pin `torch==2.15.0` then installs `2.15.0+cpu` |
+
+All 120 pins were also checked to have Linux wheels for Python 3.12 before the first build. One larger dependency is
+left in: `xgboost` brings the NVIDIA NCCL library on Linux. The API does not use XGBoost (it was only compared in Part
+B), but one shared file keeps the container and the development PC on the same versions.
+
+**Image.** The choices in the Dockerfile:
+
+| Choice | Reason |
+| --- | --- |
+| `python:3.12-slim` | same Python minor version as the development PC; slim leaves out compilers and documentation |
+| `requirements.txt` copied and installed before the code | Docker caches each step, so a code change reuses the 8-minute install layer |
+| only `src/`, `app/`, `guardrails/`, `mlops/`, `models/`, `prompts/`, `experiments/`, `data/` and the index script copied | the service needs these at run time; `experiments/` holds the test RMSE that `/predict/eta` reports |
+| `.dockerignore` excludes `.venv`, `.git`, `chroma_store/`, `logs/`, `docs/`, `reports/`, `tests/` | keeps Windows packages, history, local state and anything not needed to serve out of the image |
+| `PYTHONPATH=/app` | the same role as `$env:PYTHONPATH = "."` on Windows, so `src` and `app` import |
+| `uvicorn ... --host 0.0.0.0` | inside a container `127.0.0.1` is reachable only from the container itself |
+
+**Result on 17 Dec.**
+
+| Check | Result |
+| --- | --- |
+| First build | 888.5 s, of which 472.7 s for the dependency layer; build context 4.86 MB |
+| Image size | 3.33 GB on disk, 856 MB compressed content |
+| Versions in the image | `torch 2.15.0+cpu`, `uvloop 0.24.0`, `fastapi 0.168.1` |
+| `/health` | `ok` |
+| `/predict/eta` for one Bengaluru order | 69.33038628218635 min, `Lasso-1b2d361d1250`; identical to the same request on Windows |
+| `/predict/cancel-risk` for the same order | 0.023452483558853585, flag 0 at threshold 0.10, `LogisticRegression-9669d0f8461c`; identical on Windows |
+| `/support/ask` | refused, `stopped_by: retrieval_unavailable` |
+| `/metrics` after five requests | 0 errors, P50 13.9 ms, maximum 317.5 s (the support request) |
+
+**Limits of this image.**
+
+- The Chroma index is not in the image, so the support assistant refuses every question. This is the designed
+  behaviour when retrieval is missing (section 1), not a crash. To answer questions, the index would be built during
+  the image build or mounted as a volume; neither was done or tested here.
+- The guard and answer models are not in the image either. The first support request downloaded the guard model from
+  Hugging Face, which is why it took 317.5 s. A production image would download the models at build time so that the
+  first user is not kept waiting.
+- At 3.33 GB the image is large, mostly because of PyTorch, ONNX Runtime (used by chromadb) and the NVIDIA library from
+  xgboost. A separate, smaller requirements file for serving would cut this, at the cost of two lists to keep in step.
+
 ## 3. Release gates (task 3)
 
 File: `mlops/pipeline_gates.py`. Run `python mlops/pipeline_gates.py`; the exit status is 0 only if every check

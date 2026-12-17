@@ -52,6 +52,138 @@ What this shows:
 - The five errors in the metrics are the five deliberate 422 requests. The high mean and P99 latency come from the
   two `/support/ask` calls, the first of which loads the embedding, re-ranking and language models.
 
+## 2. Packaging and Docker (task 2)
+
+Run on 16 Dec 2026 (`requirements.txt`) and 17 Dec 2026 (image and container), with Docker Desktop, engine 29.10.1.
+In the build output the base-image layer download lines and the column padding are left out.
+
+**Dependencies.** The pinned file matches the development environment: pip has nothing to install and skips only
+the Linux-only `uvloop` line. The 36 lines from Part B are unchanged; 88 lines were added.
+
+```text
+> (Get-Content requirements.txt).Count
+124
+> python -m pip install --dry-run -r requirements.txt | Select-String "Would install|Ignoring|ERROR"
+Ignoring uvloop: markers 'sys_platform != "win32"' don't match your environment
+> git diff --stat requirements.txt
+ requirements.txt | 88 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 88 insertions(+)
+```
+
+**Build.** First build, with no cached layers.
+
+```text
+> docker build -t zomato-api .
+[+] Building 888.5s (18/18) FINISHED                                                              docker:desktop-linux
+ => [internal] load build definition from Dockerfile                                                              0.1s
+ => => transferring dockerfile: 985B                                                                              0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                               3.6s
+ => [internal] load .dockerignore                                                                                 0.0s
+ => => transferring context: 249B                                                                                 0.0s
+ => [ 1/13] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5...                                   18.2s
+ => [internal] load build context                                                                                 0.5s
+ => => transferring context: 4.86MB                                                                               0.4s
+ => [ 2/13] WORKDIR /app                                                                                          0.3s
+ => [ 3/13] COPY requirements.txt .                                                                               0.1s
+ => [ 4/13] RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt          472.7s
+ => [ 5/13] COPY src/ src/                                                                                        1.1s
+ => [ 6/13] COPY app/ app/                                                                                        0.1s
+ => [ 7/13] COPY guardrails/ guardrails/                                                                          0.1s
+ => [ 8/13] COPY mlops/ mlops/                                                                                    0.1s
+ => [ 9/13] COPY models/ models/                                                                                  0.1s
+ => [10/13] COPY prompts/ prompts/                                                                                0.1s
+ => [11/13] COPY experiments/ experiments/                                                                        0.1s
+ => [12/13] COPY data/ data/                                                                                      0.2s
+ => [13/13] COPY scripts/partD_build_index.py scripts/partD_build_index.py                                        0.1s
+ => exporting to image                                                                                          390.3s
+ => => exporting layers                                                                                         162.7s
+ => => naming to docker.io/library/zomato-api:latest                                                              0.1s
+ => => unpacking to docker.io/library/zomato-api:latest                                                         226.9s
+> docker image ls zomato-api
+IMAGE               ID             DISK USAGE   CONTENT SIZE   EXTRA
+zomato-api:latest   a2c365e0c4e7       3.33GB          856MB
+> docker run --rm zomato-api pip list | Select-String "^torch |^uvloop |^fastapi "
+fastapi                                  0.168.1
+torch                                    2.15.0+cpu
+uvloop                                   0.24.0
+```
+
+**Container.** Started in the background and called from Windows on port 8000.
+
+```text
+> docker run -d --name zomato-api-test -p 8000:8000 zomato-api
+4675cd239f9f4a6e13d52f7af5a8545f07f763e267540bc56cebdfe918851414
+> docker logs zomato-api-test
+INFO:     Started server process [1]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+> Invoke-RestMethod http://localhost:8000/health
+
+status
+------
+ok
+> $body = @{ restaurant_id = 12; order_ts = "2026-12-17 20:15:00"; city = "Bengaluru"; items = 3; order_value_inr = 640; distance_km = 5.2; rider_load = 2; weather = "rain"; payment_mode = "upi"; promo_used = 1 } | ConvertTo-Json
+> Invoke-RestMethod -Method Post -Uri http://localhost:8000/predict/eta -ContentType "application/json" -Body $body | Format-List
+
+eta_minutes   : 69.33038628218635
+model_version : Lasso-1b2d361d1250
+
+> Invoke-RestMethod -Method Post -Uri http://localhost:8000/predict/cancel-risk -ContentType "application/json" -Body $body | Format-List
+
+cancel_probability : 0.023452483558853585
+flag               : 0
+threshold          : 0.1
+model_version      : LogisticRegression-9669d0f8461c
+
+> $q = @{ question = "How long does a refund take for a cancelled order?" } | ConvertTo-Json
+> $r = Invoke-RestMethod -Method Post -Uri http://localhost:8000/support/ask -ContentType "application/json" -Body $q
+> $r.refused; $r.guardrails.stopped_by; $r.guardrails.threshold_guard.reason; $r.guardrails.input_guard.level2_source
+True
+retrieval_unavailable
+retrieval unavailable (NotFoundError)
+Qwen/Qwen2.5-0.5B-Instruct
+> Invoke-RestMethod http://localhost:8000/metrics | ConvertTo-Json -Depth 3
+{
+    "total_predictions":  5,
+    "total_errors":  0,
+    "flagged_share_last_100":  0.0,
+    "latency":  {
+                    "count":  5,
+                    "mean_ms":  63527.62779980003,
+                    "p50_ms":  13.94343799984199,
+                    "p95_ms":  254006.8900218,
+                    "p99_ms":  304784.31287956005,
+                    "max_ms":  317478.66859400005
+                }
+}
+> docker stop zomato-api-test
+zomato-api-test
+> docker rm zomato-api-test
+zomato-api-test
+```
+
+**Same order on Windows.** The same request sent to the API in-process on the development PC, without Docker:
+
+```text
+{'eta_minutes': 69.33038628218635, 'model_version': 'Lasso-1b2d361d1250'}
+{'cancel_probability': 0.023452483558853585, 'flag': 0, 'threshold': 0.1, 'model_version': 'LogisticRegression-9669d0f8461c'}
+```
+
+What this shows:
+
+- The image builds from the pinned file alone, in 888.5 s; the dependency layer took 472.7 s and is reused on later
+  builds unless `requirements.txt` changes.
+- The build context was 4.86 MB, so `.dockerignore` kept `.venv`, `.git` and the local index out of the image.
+- `torch 2.15.0+cpu` shows that PyTorch came from the CPU-only index, not the CUDA build.
+- The container returns the same ETA and cancellation probability as Windows, to every printed digit, with the same
+  model versions.
+- `/support/ask` refuses with `retrieval_unavailable`, because the Chroma index is not in the image. The Level-2
+  guard model was downloaded inside the container from Hugging Face without an account.
+- Five requests were counted: the ETA and cancellation requests ran twice, because the first time PowerShell printed
+  their results as blank rows under the `/health` table and they were repeated with `Format-List`. The 317.5 s
+  maximum is the support request, which included downloading and loading the guard model.
+
 ## 3. Release gates (task 3)
 
 Run on 16 Dec 2026. First on the real training data, then on a copy of it in which `items` has one value for every
