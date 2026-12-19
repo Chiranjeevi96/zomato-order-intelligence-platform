@@ -295,6 +295,29 @@ The model judged 10 answers; for the other 6 its reply was not valid JSON with f
 
 By this table: threshold guard 5, retrieval 1, generation 3, no failure 7. The first two stages do not depend on the judge and are reliable: five answerable questions were refused (section 4), and in #3 the re-ranker put the "before the restaurant accepts" policy above the "after preparation has started" one that dense retrieval had ranked first. The generation column does depend on the judge, and reading each answer against its policy shows it is wrong in five places. #6 (the customer is told to place an order, but the policy says the money is reversed automatically within 3 working days), #7 ("yes" to cash on a 4,500 rupee order, but cash is not available above 3,000) and #9 (invented app steps instead of an OTP to both numbers) are marked "none" although they are wrong. #12 and #15 are marked as generation failures although they are correct. #4 ("no" delay credit for a 40-minute delay, where more than 30 minutes earns INR 75) is the only generation failure the table gets right. Read this way the 16 questions split into 5 refused by the threshold, 1 retrieval failure, 4 generation failures and 6 correct answers (#2, #11, #12, #14, #15, #16; #2 leaves out details such as "in full" but states nothing wrong). The common generation error is a comparison or a negation: 40 against 30 minutes, 4,500 against 3,000 rupees.
 
+**Failure trace checked by hand.** The table above is the script's output, and its generation column follows the judge. Below, the generation stage is decided by reading each answer against its reference policy; the threshold and retrieval stages are the same in both. This is my own reading, like the human check that follows, not a script output.
+
+| # | Answer | Stage that failed (judge) | Stage that failed (by hand) | Reason |
+| --- | --- | --- | --- | --- |
+| 1 | refused | threshold guard | threshold guard | similarity 0.3091, below 0.45 |
+| 2 | correct | none | none | 5 to 7 working days, as in ZPOL-RF-02 |
+| 3 | wrong | retrieval | retrieval | answered from ZPOL-RF-02 (before acceptance) instead of ZPOL-RF-03 (at most 50 percent) |
+| 4 | wrong | generation | generation | says no credit, but more than 30 minutes late earns INR 75 |
+| 5 | refused | threshold guard | threshold guard | similarity 0.3509, below 0.45 |
+| 6 | wrong | none | generation | tells the customer to place an order; the amount is reversed automatically within 3 working days |
+| 7 | wrong | none | generation | allows cash on INR 4,500; cash on delivery is not available above INR 3,000 |
+| 8 | refused | threshold guard | threshold guard | similarity 0.3084, below 0.45 |
+| 9 | wrong | none | generation | invented app steps; the policy needs an OTP sent to both the old and the new number |
+| 10 | refused | threshold guard | threshold guard | similarity 0.3336, below 0.45 |
+| 11 | correct | none | none | allergy flagged at checkout, cross-contact not guaranteed |
+| 12 | correct | generation | none | one code per order, which is the policy's "no stacking" |
+| 13 | refused | threshold guard | threshold guard | similarity 0.4371, below 0.45 |
+| 14 | correct | none | none | names form ZF-330 |
+| 15 | correct | generation | none | "On Tuesdays" matches "every Tuesday" |
+| 16 | correct | none | none | INR 250 is above 199 and 3 km is within 5 km, so no delivery fee |
+
+By hand: threshold guard 5, retrieval 1, generation 4, correct 6. The judge-based table is wrong on 5 of the 16 rows, all at the generation stage: it misses three wrong answers (#6, #7, #9) and blames two correct ones (#12, #15).
+
 **Human check.** I graded the accuracy of eight answers myself, every second golden question (#1, 3, 5, ..., 15, a rule fixed before looking at the scores), on the same 1 to 5 scale, against the reference policy. A refusal of an answerable question gets 1, since the customer receives none of the policy's facts.
 
 | # | Human | Judge | Absolute difference |
